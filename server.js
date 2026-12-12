@@ -14,7 +14,7 @@ const PAGE = `<!doctype html><meta charset="utf-8">
 <body style="font-family:sans-serif;max-width:420px;margin:20px auto;padding:0 12px">
 <h3>Hardcore Sync</h3>
 <input id="key" type="password" placeholder="Admin key" style="width:100%;padding:8px">
-<input id="room" placeholder="JobId (empty = apply for all clients)" style="width:100%;padding:8px;margin:8px 0">
+<input id="room" placeholder="JobId (de trong = moi server)" style="width:100%;padding:8px;margin:8px 0">
 <div id="btns"></div><p id="out"></p>
 <h4>Client đang chơi</h4><div id="list"></div>
 <script>
@@ -23,11 +23,11 @@ async function refresh() {
   const r = await fetch("/clients", { method: "POST", body: JSON.stringify({ key: key.value }) });
   if (!r.ok) { list.textContent = await r.text(); return; }
   const data = await r.json();
-  list.textContent = data.length ? "" : "Dang man no one is even playing the mod✌️ ";
+  list.textContent = data.length ? "" : "Chưa có ai";
   for (const c of data) {
     const d = document.createElement("div");
     d.style.cssText = "border:1px solid #999;padding:8px;margin:6px 0;word-break:break-all";
-    d.textContent = c.user + " | door " + c.door + " | " + c.room;
+    d.textContent = c.user + " | cửa " + c.door + " | HP " + c.hp + " | " + c.room;
     d.onclick = () => { room.value = c.room; };
     list.append(d);
   }
@@ -62,7 +62,8 @@ http.createServer((req, res) => {
     const user = (url.searchParams.get("user") || "").slice(0, 40);
     if (user && room && (clients.size < 200 || clients.has(room + user))) {
       const door = (url.searchParams.get("door") || "").slice(0, 5);
-      clients.set(room + user, { user, room: room.slice(0, 64), door, seen: Date.now() });
+      const hp = (url.searchParams.get("hp") || "?").slice(0, 5);
+      clients.set(room + user, { user, room: room.slice(0, 64), door, hp, seen: Date.now() });
     }
     const list = events.filter(e => e.id > after && (!e.room || e.room === room));
     return send(200, JSON.stringify(list), "application/json");
@@ -82,7 +83,7 @@ http.createServer((req, res) => {
       if (!ENTITIES.includes(d.name)) return send(400, "Entity khong hop le");
       lastId = Math.max(Date.now(), lastId + 1);
       events.push({ id: lastId, name: d.name, room: String(d.room || ""), at: Date.now() / 1000 + 5 });
-      send(200, "Sure it will spawn at 5 more sec, that guy is cooked");
+      send(200, "OK, spawn sau 5 giay");
     });
     return;
   }
