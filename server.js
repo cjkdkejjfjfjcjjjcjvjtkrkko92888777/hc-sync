@@ -15,9 +15,16 @@ const PAGE = `<!doctype html><meta charset="utf-8">
 <h3>Hardcore Sync</h3>
 <input id="key" type="password" placeholder="Admin key" style="width:100%;padding:8px">
 <input id="room" placeholder="JobId (de trong = moi server)" style="width:100%;padding:8px;margin:8px 0">
+<input id="msg" maxlength="150" placeholder="Nội dung caption" style="width:100%;padding:8px">
+<button id="sendMsg" style="padding:12px;margin:8px 4px">Gửi caption</button>
 <div id="btns"></div><p id="out"></p>
 <h4>Client đang chơi</h4><div id="list"></div>
 <script>
+sendMsg.onclick = async () => {
+  const r = await fetch("/call", { method: "POST",
+    body: JSON.stringify({ key: key.value, room: room.value.trim(), name: "caption", text: msg.value }) });
+  out.textContent = "caption: " + await r.text();
+};
 async function refresh() {
   if (!key.value) return;
   const r = await fetch("/clients", { method: "POST", body: JSON.stringify({ key: key.value }) });
@@ -80,10 +87,14 @@ http.createServer((req, res) => {
         for (const [id, c] of clients) if (Date.now() - c.seen > 10000) clients.delete(id);
         return send(200, JSON.stringify([...clients.values()]), "application/json");
       }
-      if (!ENTITIES.includes(d.name)) return send(400, "Entity khong hop le");
+      const isCaption = d.name === "caption";
+      if (!isCaption && !ENTITIES.includes(d.name)) return send(400, "Entity khong hop le");
+      const text = isCaption ? String(d.text || "").trim().slice(0, 150) : "";
+      if (isCaption && !text) return send(400, "Chua nhap noi dung");
+      const wait = isCaption ? 3 : 5;
       lastId = Math.max(Date.now(), lastId + 1);
-      events.push({ id: lastId, name: d.name, room: String(d.room || ""), at: Date.now() / 1000 + 5 });
-      send(200, "OK, spawn sau 5 giay");
+      events.push({ id: lastId, name: d.name, room: String(d.room || ""), at: Date.now() / 1000 + wait, text });
+      send(200, "OK, sau " + wait + " giay");
     });
     return;
   }
