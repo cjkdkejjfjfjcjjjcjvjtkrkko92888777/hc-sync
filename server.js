@@ -94,16 +94,6 @@ function reportDoor(ver, room, door) {
     state.lastDoor = door; // lần đầu nhận, chỉ ghi nhận mốc, chưa tính là "cửa vừa mở"
     return;
   }
-  if (door > state.lastDoor) {
-    state.lastDoor = door;
-    const now = Date.now() / 1000;
-    for (const name of [...state.waiting]) {
-      state.waiting.delete(name);
-      fireEvent(ver, room, name);
-      const t = TIMING[ver][name];
-      state.entities[name] = now + rnd(t); // chu kỳ kế tiếp đếm lại từ lúc cửa mở
-    }
-  }
 }
 
 setInterval(() => {
@@ -266,6 +256,25 @@ http.createServer((req, res) => {
 
   if (req.method === "GET" && url.pathname === "/") return send(200, PAGE, "text/html");
 
+if (req.method === "GET" && url.pathname === "/door") {
+    const room = q("room").slice(0, 64);
+    const ver = q("ver");
+
+    if (!room || !Object.hasOwn(ENTITIES, ver))
+        return send(400, "Invalid");
+
+    const state = ensureRoom(ver, room);
+    const now = Date.now() / 1000;
+
+    for (const name of [...state.waiting]) {
+        state.waiting.delete(name);
+        fireEvent(ver, room, name);
+        state.entities[name] = now + rnd(TIMING[ver][name]);
+    }
+
+    return send(200, "OK");
+}
+
   if (req.method === "GET" && url.pathname === "/pos") {
     const id = q("room").slice(0, 64) + q("user").slice(0, 40);
     const c = clients.get(id);
@@ -343,4 +352,3 @@ http.createServer((req, res) => {
   send(404, "Not found");
 }).listen(process.env.PORT || 3000, () => console.log("Server dang chay"));
 
-// ok
