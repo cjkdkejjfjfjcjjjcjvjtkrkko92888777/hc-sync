@@ -1,3 +1,4 @@
+
 const http = require("http");
 const KEY = process.env.ADMIN_KEY;
 if (!KEY) { console.error("Hay dat bien moi truong ADMIN_KEY"); process.exit(1); }
@@ -5,9 +6,137 @@ if (!KEY) { console.error("Hay dat bien moi truong ADMIN_KEY"); process.exit(1);
 const COMMON = ["deergod", "rebound", "ripper", "shocker", "silence", "frostbite",
   "monster2", "a60", "a90", "dread", "cease", "trollface"];
 const ENTITIES = { v5: COMMON, v6: [...COMMON, "b60", "a150"] };
+
+// ===== LỊCH SPAWN TỰ ĐỘNG (server quyết định, mọi client cùng server nhận cùng lúc) =====
+// min/max: lặp lại, mỗi lần cách nhau ngẫu nhiên trong khoảng đó (giây).
+// onceAt: chỉ xảy ra đúng 1 lần, sau đúng bấy nhiêu giây kể từ lúc bắt đầu theo dõi phòng.
+// waitDoor: hết cooldown thì CHỜ cửa kế tiếp mở mới thực sự spawn (giống bản gốc).
+// gate: "darkDepths" = chỉ được spawn sau khi phòng đã qua cửa 53.
+// stopAfterFire: true = sau khi spawn được 1 lần thì dừng hẳn, không lặp lại nữa.
+const TIMING = {
+  v5: {
+    deergod: { min: 280, max: 385 },
+    rebound: { min: 264, max: 300, waitDoor: true },
+    ripper: { min: 120, max: 179, waitDoor: true },
+    shocker: { min: 6, max: 100 },
+    silence: { min: 380, max: 560 },
+    frostbite: { min: 210, max: 500, waitDoor: true },
+    monster2: { min: 500, max: 500 },
+    a60: { onceAt: 680 },
+    a90: { min: 90, max: 125, gate: "darkDepths" },
+    dread: { min: 140, max: 185, gate: "darkDepths", stopAfterFire: true },
+  },
+  v6: {
+    deergod: { min: 280, max: 385 },
+    rebound: { min: 264, max: 300, waitDoor: true },
+    ripper: { min: 120, max: 179, waitDoor: true },
+    shocker: { min: 6, max: 100 },
+    silence: { min: 380, max: 560 },
+    frostbite: { min: 210, max: 500, waitDoor: true },
+    monster2: { min: 500, max: 500 },
+    a60: { onceAt: 680 },
+    b60: { onceAt: 800 },
+    a150: { min: 400, max: 600, waitDoor: true },
+    a90: { min: 90, max: 125, gate: "darkDepths" },
+    dread: { min: 140, max: 185, gate: "darkDepths", stopAfterFire: true },
+  },
+};
+// Ghi chú: "skipSeek" (bỏ lượt khi đang Seek / phòng 50) của bản gốc KHÔNG được
+// tái hiện ở đây, vì server không biết trạng thái Seek của phòng (client không
+// gửi thông tin đó lên). Những entity vốn có skipSeek vẫn spawn bình thường dù
+// đang Seek. Muốn tái hiện đủ, cần sửa thêm web_sync để gửi trạng thái Seek.
+
+const AUTO_LEAD = 5; // giây báo trước, để client kịp caption trước khi entity thực sự xuất hiện
 let events = [];
 let lastId = 0;
 const clients = new Map();
+const autoRooms = new Map(); // "ver:room" -> trạng thái lịch của 1 phòng
+const watched = new Map(); // client đang được xem bản đồ
+
+function rnd(t) { return t.min === t.max ? t.min : t.min + Math.random() * (t.max - t.min); }
+
+function freshEntityState(t, now) {
+  if (t.onceAt !== undefined) return now + t.onceAt;
+  return now + rnd(t);
+}
+
+function ensureRoom(ver, room) {
+  const key = ver + ":" + room;
+  if (!autoRooms.has(key)) {
+    const now = Date.now() / 1000;
+    const entities = {};
+    for (const [name, t] of Object.entries(TIMING[ver])) {
+      entities[name] = freshEntityState(t, now);
+    }
+    autoRooms.set(key, {
+      auto: true,
+      entities,       // name -> mốc sẵn sàng tiếp theo, hoặc null nếu đã xong vĩnh viễn (once/stopAfterFire)
+      waiting: new Set(), // tên entity đã hết cooldown, đang chờ cửa kế tiếp mở (waitDoor)
+      lastDoor: null,
+      darkDepths: false,
+    });
+  }
+  return autoRooms.get(key);
+}
+
+function fireEvent(ver, room, name) {
+  lastId = Math.max(Date.now(), lastId + 1);
+  events.push({ id: lastId, ver, name, room, text: "", at: Date.now() / 1000 + AUTO_LEAD });
+}
+
+// Gọi mỗi khi nhận được số cửa hiện tại của 1 client. Phát hiện lúc cửa mới mở
+// (door tăng lên) để giải phóng các entity đang "waiting" (waitDoor), và bật cờ
+// darkDepths khi phòng đã >= 53, giống latestRoom.Value >= 53 ở bản gốc.
+function reportDoor(ver, room, door) {
+  if (!room || !Number.isFinite(door)) return;
+  const state = ensureRoom(ver, room);
+  if (door >= 53) state.darkDepths = true;
+  if (state.lastDoor === null) {
+    state.lastDoor = door; // lần đầu nhận, chỉ ghi nhận mốc, chưa tính là "cửa vừa mở"
+    return;
+  }
+  if (door > state.lastDoor) {
+    state.lastDoor = door;
+    const now = Date.now() / 1000;
+    for (const name of [...state.waiting]) {
+      state.waiting.delete(name);
+      fireEvent(ver, room, name);
+      const t = TIMING[ver][name];
+      state.entities[name] = now + rnd(t); // chu kỳ kế tiếp đếm lại từ lúc cửa mở
+    }
+  }
+}
+
+setInterval(() => {
+  const now = Date.now() / 1000;
+  for (const [key, state] of autoRooms) {
+    if (!state.auto) continue;
+    const [ver, room] = [key.slice(0, 2), key.slice(3)];
+    for (const [name, dueAt] of Object.entries(state.entities)) {
+      if (dueAt === null || dueAt > now || state.waiting.has(name)) continue;
+      const t = TIMING[ver][name];
+
+      if (t.gate === "darkDepths" && !state.darkDepths) {
+        // chưa tới Dark Depths: bỏ lượt này, thử lại ở chu kỳ kế tiếp
+        state.entities[name] = now + rnd(t);
+        continue;
+      }
+
+      if (t.waitDoor) {
+        // hết cooldown nhưng phải chờ cửa kế tiếp mở mới thực sự spawn
+        state.waiting.add(name);
+        continue;
+      }
+
+      fireEvent(ver, room, name);
+      if (t.onceAt !== undefined || t.stopAfterFire) {
+        state.entities[name] = null; // xong vĩnh viễn
+      } else {
+        state.entities[name] = now + rnd(t);
+      }
+    }
+  }
+}, 1000);
 
 const PAGE = `<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,12 +146,32 @@ const PAGE = `<!doctype html><meta charset="utf-8">
 <input id="key" type="password" placeholder="Admin key" style="width:100%;padding:8px">
 <div id="sections"></div>
 <h4>Client đang chơi</h4><div id="list"></div>
+<h4 id="who">Bấm vào một client để xem bản đồ</h4>
+<canvas id="map" width="360" height="360" style="width:100%;background:#111"></canvas>
 <script>
 const rooms = {};
+let selected = "";
 function el(tag, props, parent) {
   const e = Object.assign(document.createElement(tag), props);
   parent.append(e);
   return e;
+}
+function draw(m) {
+  const g = map.getContext("2d");
+  g.clearRect(0, 0, 360, 360);
+  if (!m || !m.p) return;
+  const s = 2, X = x => 180 + (x - m.p[0]) * s, Z = z => 180 + (z - m.p[1]) * s;
+  g.strokeStyle = "#888";
+  for (const [x, z, w, d, a] of m.r || []) {
+    g.save(); g.translate(X(x), Z(z)); g.rotate(-a);
+    g.strokeRect(-w * s / 2, -d * s / 2, w * s, d * s); g.restore();
+  }
+  const dot = (x, y, color) => { g.fillStyle = color; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill(); };
+  g.font = "12px sans-serif";
+  for (const [name, x, z] of m.e || []) { dot(X(x), Z(z), "red"); g.fillText(name, X(x) + 8, Z(z) + 4); }
+  dot(180, 180, "lime");
+  g.strokeStyle = "lime"; g.beginPath(); g.moveTo(180, 180);
+  g.lineTo(180 + m.p[2] * 24, 180 + m.p[3] * 24); g.stroke();
 }
 for (const [ver, names] of Object.entries(${JSON.stringify(ENTITIES)})) {
   const box = el("fieldset", {}, sections);
@@ -41,6 +190,18 @@ for (const [ver, names] of Object.entries(${JSON.stringify(ENTITIES)})) {
     el("button", { textContent: label, onclick: () => call(name) }, box).style.cssText = "padding:12px;margin:4px";
   };
   button("Gửi caption", "caption");
+  const autoBtn = el("button", {}, box);
+  autoBtn.style.cssText = "padding:12px;margin:4px;background:#2a5";
+  autoBtn.onclick = async () => {
+    const r = room.value.trim();
+    if (!r) { out.textContent = "Nhập JobId trước khi bật/tắt lịch tự động"; return; }
+    const on = autoBtn.textContent !== "Lịch tự động: TẮT (bấm để tắt)";
+    const res = await fetch("/auto", { method: "POST",
+      body: JSON.stringify({ key: key.value, ver, room: r, on }) });
+    out.textContent = await res.text();
+    autoBtn.textContent = on ? "Lịch tự động: TẮT (bấm để tắt)" : "Lịch tự động: BẬT (bấm để bật)";
+  };
+  autoBtn.textContent = "Lịch tự động: BẬT (bấm để bật)";
   el("hr", {}, box);
   names.forEach(n => button(n, n));
   box.append(out);
@@ -55,10 +216,39 @@ async function refresh() {
     const d = el("div", { textContent: "[" + c.ver.toUpperCase() + "] " + c.user + " | cửa " + c.door +
       " | HP " + c.hp + " | " + c.ago + "s trước | " + c.room }, list);
     d.style.cssText = "border:1px solid #999;padding:8px;margin:6px 0;word-break:break-all";
-    d.onclick = () => { rooms[c.ver].value = c.room; };
+    d.onclick = () => { rooms[c.ver].value = c.room; selected = c.room + c.user; refresh(); };
   }
 }
-setInterval(refresh, 3000);
+setInterval(refresh, 1500);
+
+let goal = null, shown = null;
+async function watch() {
+  try {
+    if (selected && key.value) {
+      const id = selected;
+      const r = await fetch("/map", { method: "POST", body: JSON.stringify({ key: key.value, id }) });
+      if (r.ok) { const m = await r.json(); if (id === selected) goal = m; }
+    }
+  } catch {}
+  setTimeout(watch, 200);
+}
+function frame() {
+  if (goal && goal.p) {
+    const mix = (a, b) => Math.abs(b - a) > 60 ? b : a + (b - a) * 0.2;
+    const old = shown || goal;
+    const left = [...(old.e || [])];
+    shown = { r: goal.r, p: goal.p.map((v, i) => mix(old.p[i], v)),
+      e: (goal.e || []).map(([n, x, z]) => {
+        const i = left.findIndex(o => o[0] === n);
+        const o = i < 0 ? [n, x, z] : left.splice(i, 1)[0];
+        return [n, mix(o[1], x), mix(o[2], z)];
+      }) };
+  } else shown = null;
+  draw(shown);
+  requestAnimationFrame(frame);
+}
+watch();
+frame();
 </script>`;
 
 function activeClients() {
@@ -77,11 +267,24 @@ http.createServer((req, res) => {
 
   if (req.method === "GET" && url.pathname === "/") return send(200, PAGE, "text/html");
 
+  if (req.method === "GET" && url.pathname === "/pos") {
+    const id = q("room").slice(0, 64) + q("user").slice(0, 40);
+    const c = clients.get(id);
+    if (c) { try { c.map = JSON.parse(q("map").slice(0, 4000)); c.seen = Date.now(); } catch {} }
+    return send(200, Date.now() - (watched.get(id) || 0) < 3000 ? "1" : "0");
+  }
+
   if (req.method === "GET" && url.pathname === "/events") {
     const room = q("room").slice(0, 64), ver = q("ver"), user = q("user").slice(0, 40);
     if (!Object.hasOwn(ENTITIES, ver)) return send(200, "[]", "application/json");
+    if (room) {
+      ensureRoom(ver, room);
+      const door = Number(q("door"));
+      if (Number.isFinite(door)) reportDoor(ver, room, door);
+    }
     if (user && room && (clients.size < 200 || clients.has(room + user))) {
-      clients.set(room + user, { user, room, ver, door: q("door").slice(0, 5),
+      const map = clients.get(room + user)?.map || null;
+      clients.set(room + user, { map, user, room, ver, door: q("door").slice(0, 5),
         hp: q("hp").slice(0, 5) || "?", seen: Date.now() });
     }
     const after = Number(q("after")) || 0;
@@ -89,17 +292,31 @@ http.createServer((req, res) => {
     return send(200, JSON.stringify(list), "application/json");
   }
 
-  if (req.method === "POST" && (url.pathname === "/call" || url.pathname === "/clients")) {
+  if (req.method === "POST" && ["/call", "/clients", "/map", "/auto"].includes(url.pathname)) {
     let body = "";
     req.on("data", c => { body += c; if (body.length > 2000) req.destroy(); });
     req.on("end", () => {
       let d;
       try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON loi"); }
       if (d.key !== KEY) return send(403, "Sai key");
+
+      if (url.pathname === "/auto") {
+        const room = String(d.room || "");
+        if (!Object.hasOwn(ENTITIES, d.ver) || !room) return send(400, "Thieu ver/room");
+        ensureRoom(d.ver, room).auto = !!d.on;
+        return send(200, d.on ? "Da bat lich tu dong" : "Da tat lich tu dong");
+      }
+      if (url.pathname === "/map") {
+        const id = String(d.id);
+        const c = clients.get(id);
+        if (c) watched.set(id, Date.now());
+        return send(200, JSON.stringify((c && c.map) || null), "application/json");
+      }
       if (url.pathname === "/clients") {
         const list = activeClients().map(c => ({ ...c, ago: Math.round((Date.now() - c.seen) / 1000) }));
         return send(200, JSON.stringify(list), "application/json");
       }
+
       if (!Object.hasOwn(ENTITIES, d.ver)) return send(400, "Phien ban khong hop le");
       const isCaption = d.name === "caption";
       if (!isCaption && !ENTITIES[d.ver].includes(d.name)) return send(400, "Entity khong hop le");
@@ -123,3 +340,4 @@ http.createServer((req, res) => {
   }
   send(404, "Not found");
 }).listen(process.env.PORT || 3000, () => console.log("Server dang chay"));
+
