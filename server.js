@@ -1,4 +1,3 @@
-
 const http = require("http");
 const KEY = process.env.ADMIN_KEY;
 if (!KEY) { console.error("Hay dat bien moi truong ADMIN_KEY"); process.exit(1); }
@@ -81,7 +80,7 @@ function ensureRoom(ver, room) {
 
 function fireEvent(ver, room, name) {
   lastId = Math.max(Date.now(), lastId + 1);
-  events.push({ id: lastId, ver, name, room, text: "", at: Date.now() / 1000 + AUTO_LEAD });
+  events.push({ id: lastId, ver, name, room, text: "", manual: false, at: Date.now() / 1000 + AUTO_LEAD });
 }
 
 // Gọi mỗi khi nhận được số cửa hiện tại của 1 client. Phát hiện lúc cửa mới mở
@@ -279,8 +278,11 @@ http.createServer((req, res) => {
     if (!Object.hasOwn(ENTITIES, ver)) return send(200, "[]", "application/json");
     if (room) {
       ensureRoom(ver, room);
-      const door = Number(q("door"));
-      if (Number.isFinite(door)) reportDoor(ver, room, door);
+      const doorRaw = q("door");
+      if (doorRaw !== "") {
+        const door = Number(doorRaw);
+        if (Number.isFinite(door)) reportDoor(ver, room, door);
+      }
     }
     if (user && room && (clients.size < 200 || clients.has(room + user))) {
       const map = clients.get(room + user)?.map || null;
@@ -333,7 +335,7 @@ http.createServer((req, res) => {
       }
       const wait = isCaption ? 3 : 5;
       lastId = Math.max(Date.now(), lastId + 1);
-      events.push({ id: lastId, ver: d.ver, name: d.name, room, text, at: Date.now() / 1000 + wait });
+      events.push({ id: lastId, ver: d.ver, name: d.name, room, text, manual: true, at: Date.now() / 1000 + wait });
       send(200, "OK, sau " + wait + " giay");
     });
     return;
@@ -341,3 +343,4 @@ http.createServer((req, res) => {
   send(404, "Not found");
 }).listen(process.env.PORT || 3000, () => console.log("Server dang chay"));
 
+-- ok
