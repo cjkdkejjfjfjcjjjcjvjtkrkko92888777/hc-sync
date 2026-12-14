@@ -15,7 +15,7 @@ const ENTITIES = { v5: COMMON, v6: [...COMMON, "b60", "a150"] };
 const TIMING = {
   v5: {
     deergod: { min: 280, max: 385 },
-    rebound: { min: 264, max: 300, waitDoor: true },
+    rebound: { min: 264, max: 300, waitDoor: true }, // waitDoor: chỉ để client biết, server không dùng
     ripper: { min: 120, max: 179, waitDoor: true },
     shocker: { min: 6, max: 100 },
     silence: { min: 380, max: 560 },
@@ -44,6 +44,11 @@ const TIMING = {
 // tái hiện ở đây, vì server không biết trạng thái Seek của phòng (client không
 // gửi thông tin đó lên). Những entity vốn có skipSeek vẫn spawn bình thường dù
 // đang Seek. Muốn tái hiện đủ, cần sửa thêm web_sync để gửi trạng thái Seek.
+//
+// "waitDoor" ở đây CHỈ là nhãn để client tự biết cần latestRoom.Changed:Wait()
+// trước khi chạy entity đó - server không còn tự đoán "cửa vừa mở" qua so sánh
+// số cửa giữa các lần poll nữa (cách cũ dễ sai lệch, độ trễ tới 2s mỗi lần poll).
+// Phần chờ cửa chính xác giờ nằm hoàn toàn ở client (xem web_sync).
 
 const AUTO_LEAD = 5; // giây báo trước, để client kịp caption trước khi entity thực sự xuất hiện
 let events = [];
@@ -69,9 +74,7 @@ function ensureRoom(ver, room) {
     }
     autoRooms.set(key, {
       auto: true,
-      entities,       // name -> mốc sẵn sàng tiếp theo, hoặc null nếu đã xong vĩnh viễn (once/stopAfterFire)
-      waiting: new Set(), // tên entity đã hết cooldown, đang chờ cửa kế tiếp mở (waitDoor)
-      lastDoor: null,
+      entities, // name -> mốc sẵn sàng tiếp theo, hoặc null nếu đã xong vĩnh viễn (once/stopAfterFire)
       darkDepths: false,
     });
   }
@@ -83,17 +86,12 @@ function fireEvent(ver, room, name) {
   events.push({ id: lastId, ver, name, room, text: "", manual: false, at: Date.now() / 1000 + AUTO_LEAD });
 }
 
-// Gọi mỗi khi nhận được số cửa hiện tại của 1 client. Phát hiện lúc cửa mới mở
-// (door tăng lên) để giải phóng các entity đang "waiting" (waitDoor), và bật cờ
+// Gọi mỗi khi nhận được số cửa hiện tại của 1 client, chỉ còn dùng để bật cờ
 // darkDepths khi phòng đã >= 53, giống latestRoom.Value >= 53 ở bản gốc.
 function reportDoor(ver, room, door) {
   if (!room || !Number.isFinite(door)) return;
   const state = ensureRoom(ver, room);
   if (door >= 53) state.darkDepths = true;
-  if (state.lastDoor === null) {
-    state.lastDoor = door; // lần đầu nhận, chỉ ghi nhận mốc, chưa tính là "cửa vừa mở"
-    return;
-  }
 }
 
 setInterval(() => {
@@ -102,7 +100,7 @@ setInterval(() => {
     if (!state.auto) continue;
     const [ver, room] = [key.slice(0, 2), key.slice(3)];
     for (const [name, dueAt] of Object.entries(state.entities)) {
-      if (dueAt === null || dueAt > now || state.waiting.has(name)) continue;
+      if (dueAt === null || dueAt > now) continue;
       const t = TIMING[ver][name];
 
       if (t.gate === "darkDepths" && !state.darkDepths) {
@@ -111,12 +109,8 @@ setInterval(() => {
         continue;
       }
 
-      if (t.waitDoor) {
-        // hết cooldown nhưng phải chờ cửa kế tiếp mở mới thực sự spawn
-        state.waiting.add(name);
-        continue;
-      }
-
+      // waitDoor entity: server chỉ báo "hết cooldown", client tự chờ cửa kế
+      // tiếp mở (latestRoom.Changed:Wait()) rồi mới thực sự chạy entity.
       fireEvent(ver, room, name);
       if (t.onceAt !== undefined || t.stopAfterFire) {
         state.entities[name] = null; // xong vĩnh viễn
@@ -255,25 +249,6 @@ http.createServer((req, res) => {
   events = events.filter(e => e.at > Date.now() / 1000 - 60);
 
   if (req.method === "GET" && url.pathname === "/") return send(200, PAGE, "text/html");
-
-if (req.method === "GET" && url.pathname === "/door") {
-    const room = q("room").slice(0, 64);
-    const ver = q("ver");
-
-    if (!room || !Object.hasOwn(ENTITIES, ver))
-        return send(400, "Invalid");
-
-    const state = ensureRoom(ver, room);
-    const now = Date.now() / 1000;
-
-    for (const name of [...state.waiting]) {
-        state.waiting.delete(name);
-        fireEvent(ver, room, name);
-        state.entities[name] = now + rnd(TIMING[ver][name]);
-    }
-
-    return send(200, "OK");
-}
 
   if (req.method === "GET" && url.pathname === "/pos") {
     const id = q("room").slice(0, 64) + q("user").slice(0, 40);
