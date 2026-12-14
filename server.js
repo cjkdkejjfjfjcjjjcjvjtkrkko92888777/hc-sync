@@ -35,7 +35,7 @@ const TIMING = {
     monster2: { min: 500, max: 500 },
     a60: { onceAt: 680 },
     b60: { onceAt: 800 },
-    a150: { min: 400, max: 600, gate: "darkDepths" },
+    a150: { min: 400, max: 600, waitDoor: true },
     a90: { min: 90, max: 125, gate: "darkDepths" },
     dread: { min: 140, max: 185, gate: "darkDepths", stopAfterFire: true },
   },
@@ -55,6 +55,8 @@ let events = [];
 let lastId = 0;
 const clients = new Map();
 const autoRooms = new Map(); // "ver:room" -> trạng thái lịch của 1 phòng
+const shockResults = new Map(); // "room|user" -> { result: "charge"|"escape", at }
+const SHOCK_TTL = 15000; // ms, kết quả cũ hơn thì bỏ qua
 const watched = new Map(); // client đang được xem bản đồ
 
 function rnd(t) { return t.min === t.max ? t.min : t.min + Math.random() * (t.max - t.min); }
@@ -257,6 +259,26 @@ http.createServer((req, res) => {
     return send(200, Date.now() - (watched.get(id) || 0) < 3000 ? "1" : "0");
   }
 
+  // Danh sách username đang được xác nhận là "mode player" (v5 hoặc v6) trong
+  // 1 JobId, công khai, không cần admin key - Shocker.lua và các entity khác
+  // dùng để biết nên áp dụng hiệu ứng hình ảnh cho ai ngoài local player.
+  // Kết quả encounter Shocker của 1 người (charge = nhìn quá lâu bị lao vào,
+  // escape = quay đi kịp), để máy khác biết cosmetic bản sao nên kết thúc
+  // kiểu nào. Công khai, không cần admin key.
+  if (req.method === "GET" && url.pathname === "/shock-result") {
+    const room = q("room").slice(0, 64), user = q("user").slice(0, 40);
+    const r = shockResults.get(room + "|" + user);
+    if (r && Date.now() - r.at < SHOCK_TTL) return send(200, JSON.stringify(r), "application/json");
+    return send(200, "null", "application/json");
+  }
+
+  if (req.method === "GET" && url.pathname === "/roster") {
+    const room = q("room").slice(0, 64);
+    if (!room) return send(200, "[]", "application/json");
+    const users = activeClients().filter(c => c.room === room).map(c => c.user);
+    return send(200, JSON.stringify([...new Set(users)]), "application/json");
+  }
+
   if (req.method === "GET" && url.pathname === "/events") {
     const room = q("room").slice(0, 64), ver = q("ver"), user = q("user").slice(0, 40);
     if (!Object.hasOwn(ENTITIES, ver)) return send(200, "[]", "application/json");
@@ -276,6 +298,22 @@ http.createServer((req, res) => {
     const after = Number(q("after")) || 0;
     const list = events.filter(e => e.id > after && e.ver === ver && (!e.room || e.room === room));
     return send(200, JSON.stringify(list), "application/json");
+  }
+
+  if (req.method === "POST" && url.pathname === "/shock-result") {
+    let body = "";
+    req.on("data", c => { body += c; if (body.length > 1000) req.destroy(); });
+    req.on("end", () => {
+      let d;
+      try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON loi"); }
+      const room = String(d.room || "").slice(0, 64);
+      const user = String(d.user || "").slice(0, 40);
+      if (!room || !user) return send(400, "Thieu room/user");
+      const result = d.result === "charge" ? "charge" : "escape";
+      shockResults.set(room + "|" + user, { result, at: Date.now() });
+      send(200, "ok");
+    });
+    return;
   }
 
   if (req.method === "POST" && ["/call", "/clients", "/map", "/auto"].includes(url.pathname)) {
@@ -327,3 +365,4 @@ http.createServer((req, res) => {
   send(404, "Not found");
 }).listen(process.env.PORT || 3000, () => console.log("Server dang chay"));
 
+// jậ
