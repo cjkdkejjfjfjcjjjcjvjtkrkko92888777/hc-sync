@@ -35,7 +35,7 @@ const TIMING = {
     monster2: { min: 500, max: 500 },
     a60: { onceAt: 680 },
     b60: { onceAt: 800 },
-    a150: { min: 400, max: 600, waitDoor: true },
+    a150: { min: 400, max: 600, gate: "darkDepths" },
     a90: { min: 90, max: 125, gate: "darkDepths" },
     dread: { min: 140, max: 185, gate: "darkDepths", stopAfterFire: true },
   },
