@@ -132,7 +132,12 @@ const PAGE = `<!doctype html><meta charset="utf-8">
 <div id="sections"></div>
 <h4>Client đang chơi</h4><div id="list"></div>
 <h4 id="who">Bấm vào một client để xem bản đồ</h4>
-<canvas id="map" width="360" height="360" style="width:100%;background:#111"></canvas>
+<div style="display:flex;gap:6px;margin-bottom:6px">
+<button id="fbtn" style="flex:1;padding:10px;background:#2a5">Follow: BẬT</button>
+<button id="zin" style="padding:10px 16px">+</button>
+<button id="zout" style="padding:10px 16px">-</button>
+</div>
+<canvas id="map" width="360" height="360" style="width:100%;background:#111;touch-action:none"></canvas>
 <script>
 const rooms = {};
 let selected = "";
@@ -141,23 +146,60 @@ function el(tag, props, parent) {
   parent.append(e);
   return e;
 }
+let follow = true, cam = null, S = 2;
 function draw(m) {
   const g = map.getContext("2d");
   g.clearRect(0, 0, 360, 360);
   if (!m || !m.p) return;
-  const s = 2, X = x => 180 + (x - m.p[0]) * s, Z = z => 180 + (z - m.p[1]) * s;
+  if (follow || !cam) cam = { x: m.p[0], z: m.p[1] };
+  const s = S, X = x => 180 + (x - cam.x) * s, Z = z => 180 + (z - cam.z) * s;
   g.strokeStyle = "#888";
   for (const [x, z, w, d, a] of m.r || []) {
     g.save(); g.translate(X(x), Z(z)); g.rotate(-a);
     g.strokeRect(-w * s / 2, -d * s / 2, w * s, d * s); g.restore();
   }
-  const dot = (x, y, color) => { g.fillStyle = color; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill(); };
   g.font = "12px sans-serif";
+  const mark = (x, y, color, label) => {
+    g.fillStyle = color; g.fillRect(x - 5, y - 5, 10, 10); g.fillText(label, x + 8, y + 4);
+  };
+  for (const room of m.r || []) {
+    const esp = room[5];
+    if (!esp) continue;
+    for (const [x, z] of esp.w || []) mark(X(x), Z(z), "#fa0", "Wardrobe");
+    if (esp.i) mark(X(esp.i[0]), Z(esp.i[1]), "#0cf", "IN");
+    if (esp.o) mark(X(esp.o[0]), Z(esp.o[1]), "#f0f", "OUT");
+  }
+  const dot = (x, y, color) => { g.fillStyle = color; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill(); };
   for (const [name, x, z] of m.e || []) { dot(X(x), Z(z), "red"); g.fillText(name, X(x) + 8, Z(z) + 4); }
-  dot(180, 180, "lime");
-  g.strokeStyle = "lime"; g.beginPath(); g.moveTo(180, 180);
-  g.lineTo(180 + m.p[2] * 24, 180 + m.p[3] * 24); g.stroke();
+  const px = X(m.p[0]), pz = Z(m.p[1]);
+  dot(px, pz, "lime");
+  g.strokeStyle = "lime"; g.beginPath(); g.moveTo(px, pz);
+  g.lineTo(px + m.p[2] * 24, pz + m.p[3] * 24); g.stroke();
 }
+
+const setFollow = on => {
+  follow = on;
+  fbtn.textContent = on ? "Follow: BẬT" : "Follow: TẮT (kéo để xem map)";
+  fbtn.style.background = on ? "#2a5" : "#a52";
+};
+fbtn.onclick = () => setFollow(!follow);
+zin.onclick = () => { S = Math.min(8, S * 1.25); };
+zout.onclick = () => { S = Math.max(0.3, S / 1.25); };
+map.onwheel = e => { e.preventDefault(); S = Math.min(8, Math.max(0.3, S * (e.deltaY < 0 ? 1.1 : 0.9))); };
+let drag = null;
+map.onpointerdown = e => {
+  if (follow) return;
+  drag = { x: e.clientX, y: e.clientY };
+  map.setPointerCapture(e.pointerId);
+};
+map.onpointermove = e => {
+  if (!drag || !cam) return;
+  const k = 360 / map.clientWidth / S;
+  cam.x -= (e.clientX - drag.x) * k;
+  cam.z -= (e.clientY - drag.y) * k;
+  drag = { x: e.clientX, y: e.clientY };
+};
+map.onpointerup = map.onpointercancel = () => { drag = null; };
 for (const [ver, names] of Object.entries(${JSON.stringify(ENTITIES)})) {
   const box = el("fieldset", {}, sections);
   el("legend", { textContent: "Spawner " + ver.toUpperCase() }, box);
@@ -201,7 +243,7 @@ async function refresh() {
     const d = el("div", { textContent: "[" + c.ver.toUpperCase() + "] " + c.user + " | cửa " + c.door +
       " | HP " + c.hp + " | " + c.ago + "s trước | " + c.room }, list);
     d.style.cssText = "border:1px solid #999;padding:8px;margin:6px 0;word-break:break-all";
-    d.onclick = () => { rooms[c.ver].value = c.room; selected = c.room + c.user; refresh(); };
+    d.onclick = () => { rooms[c.ver].value = c.room; selected = c.room + c.user; setFollow(true); refresh(); };
   }
 }
 setInterval(refresh, 1500);
@@ -215,7 +257,7 @@ async function watch() {
       if (r.ok) { const m = await r.json(); if (id === selected) goal = m; }
     }
   } catch {}
-  setTimeout(watch, 200);
+    setTimeout(watch, 100);
 }
 function frame() {
   if (goal && goal.p) {
@@ -255,7 +297,7 @@ http.createServer((req, res) => {
   if (req.method === "GET" && url.pathname === "/pos") {
     const id = q("room").slice(0, 64) + q("user").slice(0, 40);
     const c = clients.get(id);
-    if (c) { try { c.map = JSON.parse(q("map").slice(0, 4000)); c.seen = Date.now(); } catch {} }
+    if (c) { try { c.map = JSON.parse(q("map").slice(0, 12000)); c.seen = Date.now(); } catch {} }
     return send(200, Date.now() - (watched.get(id) || 0) < 3000 ? "1" : "0");
   }
 
