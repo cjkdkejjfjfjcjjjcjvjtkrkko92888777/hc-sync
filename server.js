@@ -58,7 +58,20 @@ const autoRooms = new Map(); // "ver:room" -> trạng thái lịch của 1 phòn
 const shockResults = new Map(); // "room|user" -> { result: "charge"|"escape", at }
 const SHOCK_TTL = 15000; // ms, kết quả cũ hơn thì bỏ qua
 const watched = new Map(); // client đang được xem bản đồ
+const chatRooms = new Map(); // jobId -> tin nhắn
+const chatLast = new Map();  // "jobId|user" -> thời điểm gửi gần nhất
+let chatId = Date.now();
+const CHAT_BLOCKED = /(https?:|www\.|discord|\.gg|\.com|zalo|facebook|\d{8,})/i;
 
+// dọn tin cũ để không đầy bộ nhớ
+setInterval(() => {
+  const old = Date.now() - 60000;
+  for (const [room, list] of chatRooms) {
+    const fresh = list.filter(m => m.time > old);
+    if (fresh.length) chatRooms.set(room, fresh); else chatRooms.delete(room);
+  }
+  for (const [k, t] of chatLast) if (t < old) chatLast.delete(k);
+}, 30000);
 function rnd(t) { return t.min === t.max ? t.min : t.min + Math.random() * (t.max - t.min); }
 
 function freshEntityState(t, now) {
@@ -401,6 +414,36 @@ http.createServer((req, res) => {
       lastId = Math.max(Date.now(), lastId + 1);
       events.push({ id: lastId, ver: d.ver, name: d.name, room, text, manual: true, at: Date.now() / 1000 + wait });
       send(200, "OK, sau " + wait + " giay");
+    });
+    return;
+  }
+    if (req.method === "GET" && url.pathname === "/chat/poll") {
+    const since = Number(q("since")) || 0;
+    const list = chatRooms.get(q("jobId").slice(0, 64)) || [];
+    const messages = since ? list.filter(m => m.id > since) : [];
+    return send(200, JSON.stringify({ last: chatId, messages }), "application/json");
+  }
+
+  if (req.method === "POST" && url.pathname === "/chat/send") {
+    let body = "";
+    req.setEncoding("utf8"); // tránh vỡ chữ tiếng Việt
+    req.on("data", c => { body += c; if (body.length > 2000) req.destroy(); });
+    req.on("end", () => {
+      let d;
+      try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON loi"); }
+      const room = String(d.jobId || "").slice(0, 64);
+      const username = String(d.username || "").slice(0, 20);
+      const text = String(d.text || "").trim();
+      if (!room || !username || !text) return send(400, "Thieu du lieu");
+      if (text.length > 200) return send(400, "Qua dai");
+     
+      const who = room + "|" + username;
+      if (Date.now() - (chatLast.get(who) || 0) < 1500) return send(429, "Gui cham lai");
+      chatLast.set(who, Date.now());
+      const list = chatRooms.get(room) || [];
+      list.push({ id: ++chatId, username, text, time: Date.now() });
+      chatRooms.set(room, list.slice(-50));
+      send(200, "ok");
     });
     return;
   }
