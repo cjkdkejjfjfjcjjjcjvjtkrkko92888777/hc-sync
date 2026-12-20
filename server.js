@@ -14,6 +14,18 @@ if (!DISCORD_TOKEN) {
   process.exit(1);
 }
 
+const { Client, GatewayIntentBits, Events } = require("discord.js");
+
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds]
+});
+
+client.once(Events.ClientReady, c => {
+  console.log("Discord bot online: " + c.user.tag);
+});
+
+client.login(DISCORD_TOKEN).catch(console.error);
+
 async function getAvatar(username) {
   const hit = avatarCache.get(username);
   if (hit && Date.now() - hit.at < 3600000) return hit.url;
