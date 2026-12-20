@@ -5,8 +5,6 @@ if (!KEY) { console.error("Hay dat bien moi truong ADMIN_KEY"); process.exit(1);
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 const OWNER_ID = "1386205856781303808";
 const SITE_URL = (process.env.SITE_URL || "https://hc-sync.onrender.com").replace(/\/$/, "");
-const NOTIFY_COOLDOWN = 10 * 60 * 1000; // cùng 1 người trong cùng JobId, 10 phút mới báo lại
-const notified = new Map(); // "room|user" -> thời điểm đã báo
 const avatarCache = new Map(); // username -> { url, at }
 
 if (!DISCORD_TOKEN) {
@@ -46,80 +44,124 @@ async function getAvatar(username) {
 }
 
 
-async function notifyDiscord(ver, room, user) {
-  if (!DISCORD_TOKEN || !OWNER_ID) return;
+const LEAVE_AFTER = 7000;   // ms không thấy client => coi như đã thoát
+const UPDATE_EVERY = 5000;   // ms giữa các lần kiểm tra cập nhật
+const sessions = new Map();  // "room|user" -> trạng thái tin nhắn Discord
+let dmChannelId = null;
 
-  const key = room + "|" + user;
-  if (Date.now() - (notified.get(key) || 0) < NOTIFY_COOLDOWN) return;
-  notified.set(key, Date.now());
+function discordApi(method, path, body) {
+  return fetch("https://discord.com/api/v10" + path, {
+    method,
+    headers: { "Content-Type": "application/json", Authorization: "Bot " + DISCORD_TOKEN },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
 
-  await new Promise(r => setTimeout(r, 4000));
+async function getDmChannel() {
+  if (dmChannelId) return dmChannelId;
+  const r = await discordApi("POST", "/users/@me/channels", { recipient_id: OWNER_ID });
+  if (!r.ok) { console.error("Discord DM error", r.status, await r.text()); return null; }
+  dmChannelId = (await r.json()).id;
+  return dmChannelId;
+}
 
-  const c = clients.get(room + user);
-  const door = c ? c.door : "?";
-  const hp = c ? c.hp : "?";
-  const avatar = await getAvatar(user);
-
-  const link = SITE_URL + "/?ver=" + encodeURIComponent(ver)
-    + "&room=" + encodeURIComponent(room)
-    + "&user=" + encodeURIComponent(user);
-
+function buildEmbed(s, left) {
   const embed = {
-    title: user + " đang chơi Hardcore " + ver.toUpperCase(),
-    color: ver === "v6" ? 0xe74c3c : 0x3498db,
+    title: s.user + (left ? " left the game" : " is playing Hardcore " + s.ver.toUpperCase()),
+    color: left ? 0x95a5a6 : (s.ver === "v6" ? 0xe74c3c : 0x3498db),
     fields: [
-      { name: "Mode", value: ver.toUpperCase(), inline: true },
-      { name: "Door", value: String(door || "?"), inline: true },
-      { name: "HP", value: String(hp || "?"), inline: true },
-      { name: "JobId", value: "`" + room + "`" },
+      { name: "Mode", value: s.ver.toUpperCase(), inline: true },
+      { name: "Door", value: s.door, inline: true },
+      { name: "HP", value: s.hp, inline: true },
+      { name: "Status", value: left ? "🔴 Left the game" : "🟢 Playing", inline: true },
+      { name: "JobId", value: "`" + s.room + "`" },
     ],
     timestamp: new Date().toISOString(),
   };
+  if (s.avatar) embed.thumbnail = { url: s.avatar };
+  return embed;
+}
 
-  if (avatar) embed.thumbnail = { url: avatar };
+function buildComponents(s) {
+  const link = SITE_URL + "/?ver=" + encodeURIComponent(s.ver)
+    + "&room=" + encodeURIComponent(s.room)
+    + "&user=" + encodeURIComponent(s.user);
+  return [{ type: 1, components: [{ type: 2, style: 5, label: "Open Hc Sync", url: link }] }];
+}
+
+async function editSession(s, left) {
+  try {
+    const r = await discordApi("PATCH", "/channels/" + s.channelId + "/messages/" + s.messageId, {
+      embeds: [buildEmbed(s, left)],
+      components: buildComponents(s),
+    });
+    if (!r.ok) console.error("Discord edit error", r.status, await r.text());
+    return r.ok;
+  } catch (e) { console.error("Discord edit error", e); return false; }
+}
+
+async function notifyDiscord(ver, room, user) {
+  if (!DISCORD_TOKEN || !OWNER_ID) return;
+  const key = room + "|" + user;
+  if (sessions.has(key)) return;
+
+  const s = { key, cid: room + user, ver, room, user, door: "?", hp: "?",
+    avatar: null, channelId: null, messageId: null };
+  sessions.set(key, s); // đặt ngay để không bị gửi trùng
+
+  await new Promise(r => setTimeout(r, 4000)); // chờ client gửi đủ cửa / máu
+  const c = clients.get(s.cid);
+  if (c) { s.door = String(c.door || "?"); s.hp = String(c.hp || "?"); }
+  s.avatar = await getAvatar(user);
 
   try {
-    const headers = {
-      "Content-Type": "application/json",
-      Authorization: "Bot " + DISCORD_TOKEN
-    };
-
-    const dm = await fetch("https://discord.com/api/v10/users/@me/channels", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ recipient_id: OWNER_ID })
+    s.channelId = await getDmChannel();
+    if (!s.channelId) { sessions.delete(key); return; }
+    const res = await discordApi("POST", "/channels/" + s.channelId + "/messages", {
+      embeds: [buildEmbed(s, false)],
+      components: buildComponents(s),
     });
-
-    if (!dm.ok) {
-      console.error("Discord DM loi", dm.status, await dm.text());
+    if (!res.ok) {
+      console.error("Discord error", res.status, await res.text());
+      sessions.delete(key);
       return;
     }
-
-    const channel = await dm.json();
-
-    const res = await fetch(
-      "https://discord.com/api/v10/channels/" + channel.id + "/messages",
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          embeds: [embed],
-          components: [{
-            type: 1,
-            components: [
-              { type: 2, style: 5, label: "Open Hc Sync", url: link }
-            ]
-          }]
-        })
-      }
-    );
-
-    if (!res.ok) console.error("Discord loi", res.status, await res.text());
-
+    s.messageId = (await res.json()).id;
   } catch (e) {
-    console.error("Discord loi", e);
+    console.error("Discord error", e);
+    sessions.delete(key);
   }
 }
+
+async function endSession(s) {
+  sessions.delete(s.key); // vào lại sẽ tạo tin nhắn mới
+  await editSession(s, true);
+  try {
+    await discordApi("POST", "/channels/" + s.channelId + "/messages", {
+      content: "🔴 **" + s.user + "** has left the game (Mode " + s.ver.toUpperCase()
+        + ", Door " + s.door + ", HP " + s.hp + ").",
+    });
+  } catch (e) { console.error("Discord error", e); }
+}
+
+let discordTicking = false;
+setInterval(async () => {
+  if (discordTicking) return;
+  discordTicking = true;
+  try {
+    for (const s of [...sessions.values()]) {
+      if (!s.messageId) continue; // tin nhắn đầu chưa gửi xong
+      const c = clients.get(s.cid);
+      if (!c || Date.now() - c.seen > LEAVE_AFTER) { await endSession(s); continue; }
+      const door = String(c.door || "?"), hp = String(c.hp || "?");
+      if (door !== s.door || hp !== s.hp) {
+        const old = { door: s.door, hp: s.hp };
+        s.door = door; s.hp = hp;
+        if (!(await editSession(s, false))) { s.door = old.door; s.hp = old.hp; } // lỗi (vd rate limit) thì thử lại lần sau
+      }
+    }
+  } finally { discordTicking = false; }
+}, UPDATE_EVERY);
 
 
 const COMMON = ["deergod", "rebound", "ripper", "shocker", "silence", "frostbite",
@@ -479,7 +521,7 @@ http.createServer((req, res) => {
       }
     }
         if (user && room && (clients.size < 200 || clients.has(room + user))) {
-      const isNew = !clients.has(room + user);
+            const isNew = !sessions.has(room + "|" + user);
       const map = clients.get(room + user)?.map || null;
       clients.set(room + user, { map, user, room, ver, door: q("door").slice(0, 5),
         hp: q("hp").slice(0, 5) || "?", seen: Date.now() });
