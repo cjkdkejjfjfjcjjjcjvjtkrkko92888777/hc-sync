@@ -1,1 +1,7 @@
-{"name":"hc-sync","version":"1.0.0"}
+{
+  "name": "hc-sync",
+  "version": "1.0.0",
+  "dependencies": {
+    "discord.js": "^14.25.1"
+  }
+}
