@@ -2,6 +2,109 @@ const http = require("http");
 const KEY = process.env.ADMIN_KEY;
 if (!KEY) { console.error("Hay dat bien moi truong ADMIN_KEY"); process.exit(1); }
 
+const DISCORD_TOKEN = "MTU4NDIzMzczNzYxMTI1NTgxMA.GSwczz._20OnPPgr_yt0SqoMNsvCh1XzYi4AuyojdlkIw";
+const OWNER_ID = "1386205856781303808";
+const SITE_URL = (process.env.SITE_URL || "https://hc-sync.onrender.com").replace(/\/$/, "");
+const NOTIFY_COOLDOWN = 10 * 60 * 1000; // cùng 1 người trong cùng JobId, 10 phút mới báo lại
+const notified = new Map(); // "room|user" -> thời điểm đã báo
+const avatarCache = new Map(); // username -> { url, at }
+
+async function getAvatar(username) {
+  const hit = avatarCache.get(username);
+  if (hit && Date.now() - hit.at < 3600000) return hit.url;
+  try {
+    const r1 = await fetch("https://users.roblox.com/v1/usernames/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ usernames: [username], excludeBannedUsers: false }),
+    });
+    const id = (await r1.json()).data?.[0]?.id;
+    if (!id) return null;
+    const r2 = await fetch("https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds="
+      + id + "&size=150x150&format=Png&isCircular=false");
+    const url = (await r2.json()).data?.[0]?.imageUrl || null;
+    if (url) avatarCache.set(username, { url, at: Date.now() });
+    return url;
+  } catch { return null; }
+}
+
+
+async function notifyDiscord(ver, room, user) {
+  if (!DISCORD_TOKEN || !OWNER_ID) return;
+
+  const key = room + "|" + user;
+  if (Date.now() - (notified.get(key) || 0) < NOTIFY_COOLDOWN) return;
+  notified.set(key, Date.now());
+
+  await new Promise(r => setTimeout(r, 4000));
+
+  const c = clients.get(room + user);
+  const door = c ? c.door : "?";
+  const hp = c ? c.hp : "?";
+  const avatar = await getAvatar(user);
+
+  const link = SITE_URL + "/?ver=" + encodeURIComponent(ver)
+    + "&room=" + encodeURIComponent(room)
+    + "&user=" + encodeURIComponent(user);
+
+  const embed = {
+    title: user + " đang chơi Hardcore " + ver.toUpperCase(),
+    color: ver === "v6" ? 0xe74c3c : 0x3498db,
+    fields: [
+      { name: "Mode", value: ver.toUpperCase(), inline: true },
+      { name: "Cửa", value: String(door || "?"), inline: true },
+      { name: "Máu", value: String(hp || "?"), inline: true },
+      { name: "JobId", value: "`" + room + "`" },
+    ],
+    timestamp: new Date().toISOString(),
+  };
+
+  if (avatar) embed.thumbnail = { url: avatar };
+
+  try {
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: "Bot " + DISCORD_TOKEN
+    };
+
+    const dm = await fetch("https://discord.com/api/v10/users/@me/channels", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ recipient_id: OWNER_ID })
+    });
+
+    if (!dm.ok) {
+      console.error("Discord DM loi", dm.status, await dm.text());
+      return;
+    }
+
+    const channel = await dm.json();
+
+    const res = await fetch(
+      "https://discord.com/api/v10/channels/" + channel.id + "/messages",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          embeds: [embed],
+          components: [{
+            type: 1,
+            components: [
+              { type: 2, style: 5, label: "Open Hc Sync", url: link }
+            ]
+          }]
+        })
+      }
+    );
+
+    if (!res.ok) console.error("Discord loi", res.status, await res.text());
+
+  } catch (e) {
+    console.error("Discord loi", e);
+  }
+}
+
+
 const COMMON = ["deergod", "rebound", "ripper", "shocker", "silence", "frostbite",
   "monster2", "a60", "a90", "dread", "cease", "trollface"];
 const ENTITIES = { v5: COMMON, v6: [...COMMON, "b60", "a150"] };
@@ -287,6 +390,19 @@ function frame() {
   draw(shown);
   requestAnimationFrame(frame);
 }
+try { key.value = localStorage.getItem("hckey") || ""; } catch {}
+key.oninput = () => { try { localStorage.setItem("hckey", key.value); } catch {} };
+{
+  const p = new URLSearchParams(location.search);
+  const u = p.get("user"), rm = p.get("room"), v = p.get("ver");
+  if (u && rm) {
+    if (v && rooms[v]) rooms[v].value = rm;
+    selected = rm + u;
+    document.getElementById("who").textContent = "Đang xem: " + u;
+    setFollow(true);
+    refresh();
+  }
+}
 watch();
 frame();
 </script>`;
@@ -345,10 +461,12 @@ http.createServer((req, res) => {
         if (Number.isFinite(door)) reportDoor(ver, room, door);
       }
     }
-    if (user && room && (clients.size < 200 || clients.has(room + user))) {
+        if (user && room && (clients.size < 200 || clients.has(room + user))) {
+      const isNew = !clients.has(room + user);
       const map = clients.get(room + user)?.map || null;
       clients.set(room + user, { map, user, room, ver, door: q("door").slice(0, 5),
         hp: q("hp").slice(0, 5) || "?", seen: Date.now() });
+              if (isNew) notifyDiscord(ver, room, user);
     }
     const after = Number(q("after")) || 0;
     const list = events.filter(e => e.id > after && e.ver === ver && (!e.room || e.room === room));
