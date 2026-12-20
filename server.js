@@ -69,8 +69,8 @@ async function notifyDiscord(ver, room, user) {
     color: ver === "v6" ? 0xe74c3c : 0x3498db,
     fields: [
       { name: "Mode", value: ver.toUpperCase(), inline: true },
-      { name: "Cửa", value: String(door || "?"), inline: true },
-      { name: "Máu", value: String(hp || "?"), inline: true },
+      { name: "Door", value: String(door || "?"), inline: true },
+      { name: "HP", value: String(hp || "?"), inline: true },
       { name: "JobId", value: "`" + room + "`" },
     ],
     timestamp: new Date().toISOString(),
@@ -263,8 +263,8 @@ const PAGE = `<!doctype html><meta charset="utf-8">
 <h3>Hardcore Sync</h3>
 <input id="key" type="password" placeholder="Admin key" style="width:100%;padding:8px">
 <div id="sections"></div>
-<h4>Client đang chơi</h4><div id="list"></div>
-<h4 id="who">Bấm vào một client để xem bản đồ</h4>
+<h4>Client is playing</h4><div id="list"></div>
+<h4 id="who">Click a client to check their map</h4>
 <div style="display:flex;gap:6px;margin-bottom:6px">
 <button id="fbtn" style="flex:1;padding:10px;background:#2a5">Follow: BẬT</button>
 <button id="zin" style="padding:10px 16px">+</button>
@@ -354,14 +354,14 @@ for (const [ver, names] of Object.entries(${JSON.stringify(ENTITIES)})) {
   autoBtn.style.cssText = "padding:12px;margin:4px;background:#2a5";
   autoBtn.onclick = async () => {
     const r = room.value.trim();
-    if (!r) { out.textContent = "Nhập JobId trước khi bật/tắt lịch tự động"; return; }
-    const on = autoBtn.textContent !== "Lịch tự động: TẮT (bấm để tắt)";
+    if (!r) { out.textContent = "Enter JobId before turning on/off the automatic schedule"; return; }
+    const on = autoBtn.textContent !== "Automatic schedule: OFF";
     const res = await fetch("/auto", { method: "POST",
       body: JSON.stringify({ key: key.value, ver, room: r, on }) });
     out.textContent = await res.text();
-    autoBtn.textContent = on ? "Lịch tự động: TẮT (bấm để tắt)" : "Lịch tự động: BẬT (bấm để bật)";
+    autoBtn.textContent = on ? "Automatic schedule: OFF" : "Automatic schedule: ON";
   };
-  autoBtn.textContent = "Lịch tự động: BẬT (bấm để bật)";
+  autoBtn.textContent = "Automatic schedule: ON";
   el("hr", {}, box);
   names.forEach(n => button(n, n));
   box.append(out);
@@ -371,9 +371,9 @@ async function refresh() {
   const r = await fetch("/clients", { method: "POST", body: JSON.stringify({ key: key.value }) });
   if (!r.ok) { list.textContent = await r.text(); return; }
   const data = await r.json();
-  list.textContent = data.length ? "" : "Chưa có ai";
+  list.textContent = data.length ? "" : "No one is playing. ";
   for (const c of data) {
-    const d = el("div", { textContent: "[" + c.ver.toUpperCase() + "] " + c.user + " | cửa " + c.door +
+    const d = el("div", { textContent: "[" + c.ver.toUpperCase() + "] " + c.user + " | Door " + c.door +
       " | HP " + c.hp + " | " + c.ago + "s trước | " + c.room }, list);
     d.style.cssText = "border:1px solid #999;padding:8px;margin:6px 0;word-break:break-all";
     d.onclick = () => { rooms[c.ver].value = c.room; selected = c.room + c.user; setFollow(true); refresh(); };
@@ -415,7 +415,7 @@ key.oninput = () => { try { localStorage.setItem("hckey", key.value); } catch {}
   if (u && rm) {
     if (v && rooms[v]) rooms[v].value = rm;
     selected = rm + u;
-    document.getElementById("who").textContent = "Đang xem: " + u;
+    document.getElementById("who").textContent = "Checking on: " + u;
     setFollow(true);
     refresh();
   }
@@ -495,10 +495,10 @@ http.createServer((req, res) => {
     req.on("data", c => { body += c; if (body.length > 1000) req.destroy(); });
     req.on("end", () => {
       let d;
-      try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON loi"); }
+      try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON error"); }
       const room = String(d.room || "").slice(0, 64);
       const user = String(d.user || "").slice(0, 40);
-      if (!room || !user) return send(400, "Thieu room/user");
+      if (!room || !user) return send(400, "Not enough room/user");
       const result = d.result === "charge" ? "charge" : "escape";
       shockResults.set(room + "|" + user, { result, at: Date.now() });
       send(200, "ok");
@@ -511,14 +511,14 @@ http.createServer((req, res) => {
     req.on("data", c => { body += c; if (body.length > 2000) req.destroy(); });
     req.on("end", () => {
       let d;
-      try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON loi"); }
-      if (d.key !== KEY) return send(403, "Sai key");
+      try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON error"); }
+      if (d.key !== KEY) return send(403, "Invalid key! ");
 
       if (url.pathname === "/auto") {
         const room = String(d.room || "");
         if (!Object.hasOwn(ENTITIES, d.ver) || !room) return send(400, "Thieu ver/room");
         ensureRoom(d.ver, room).auto = !!d.on;
-        return send(200, d.on ? "Da bat lich tu dong" : "Da tat lich tu dong");
+        return send(200, d.on ? "Turned on automatic schedule" : "Turned off schedule");
       }
       if (url.pathname === "/map") {
         const id = String(d.id);
@@ -533,22 +533,22 @@ http.createServer((req, res) => {
 
       if (!Object.hasOwn(ENTITIES, d.ver)) return send(400, "Phien ban khong hop le");
       const isCaption = d.name === "caption";
-      if (!isCaption && !ENTITIES[d.ver].includes(d.name)) return send(400, "Entity khong hop le");
+      if (!isCaption && !ENTITIES[d.ver].includes(d.name)) return send(400, "Entity isn't valid");
       const text = isCaption ? String(d.text || "").trim().slice(0, 150) : "";
-      if (isCaption && !text) return send(400, "Chua nhap noi dung");
+      if (isCaption && !text) return send(400, "There is nothing added. ");
       const room = String(d.room || "");
       if (room) {
         const inRoom = activeClients().filter(c => c.room === room);
         if (!inRoom.some(c => c.ver === d.ver)) {
           return send(409, inRoom.length
-            ? "Tu choi: JobId nay dang dung " + inRoom[0].ver + ", khong phai " + d.ver
-            : "Tu choi: khong thay client nao voi JobId nay");
+            ? "Denied: JobId này đang đứng" + inRoom[0].ver + ", not " + d.ver
+            : "Denied: There's no client with this JobId");
         }
       }
       const wait = isCaption ? 3 : 5;
       lastId = Math.max(Date.now(), lastId + 1);
       events.push({ id: lastId, ver: d.ver, name: d.name, room, text, manual: true, at: Date.now() / 1000 + wait });
-      send(200, "OK, sau " + wait + " giay");
+      send(200, "OK, after " + wait + " seconds");
     });
     return;
   }
@@ -573,7 +573,7 @@ http.createServer((req, res) => {
       if (text.length > 200) return send(400, "Qua dai");
      
       const who = room + "|" + username;
-      if (Date.now() - (chatLast.get(who) || 0) < 1500) return send(429, "Gui cham lai");
+      if (Date.now() - (chatLast.get(who) || 0) < 1500) return send(429, "Send more slowly please. ");
       chatLast.set(who, Date.now());
       const list = chatRooms.get(room) || [];
       list.push({ id: ++chatId, username, text, time: Date.now() });
@@ -583,6 +583,6 @@ http.createServer((req, res) => {
     return;
   }
   send(404, "Not found");
-}).listen(process.env.PORT || 3000, () => console.log("Server dang chay"));
+}).listen(process.env.PORT || 3000, () => console.log("Server is running. "));
 
 // jậ
