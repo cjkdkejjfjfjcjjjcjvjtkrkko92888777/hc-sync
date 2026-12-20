@@ -2,12 +2,17 @@ const http = require("http");
 const KEY = process.env.ADMIN_KEY;
 if (!KEY) { console.error("Hay dat bien moi truong ADMIN_KEY"); process.exit(1); }
 
-const DISCORD_TOKEN = "MTU4NDIzMzczNzYxMTI1NTgxMA.GSwczz._20OnPPgr_yt0SqoMNsvCh1XzYi4AuyojdlkIw";
+const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 const OWNER_ID = "1386205856781303808";
 const SITE_URL = (process.env.SITE_URL || "https://hc-sync.onrender.com").replace(/\/$/, "");
 const NOTIFY_COOLDOWN = 10 * 60 * 1000; // cùng 1 người trong cùng JobId, 10 phút mới báo lại
 const notified = new Map(); // "room|user" -> thời điểm đã báo
 const avatarCache = new Map(); // username -> { url, at }
+
+if (!DISCORD_TOKEN) {
+  console.error("Thieu bien moi truong DISCORD_TOKEN");
+  process.exit(1);
+}
 
 async function getAvatar(username) {
   const hit = avatarCache.get(username);
