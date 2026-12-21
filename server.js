@@ -19,6 +19,7 @@ const client = new Client({
 });
 
 client.once(Events.ClientReady, c => {
+  loadScripts().catch(e => console.error("Script store error", e));
   console.log("Discord bot online: " + c.user.tag);
 });
 
@@ -298,6 +299,117 @@ setInterval(() => {
   }
 }, 1000);
 
+// ===== CUSTOM SCRIPTS (lưu vĩnh viễn trong 1 tin nhắn ghim ở DM Discord) =====
+const STORE_NAME = "hc_scripts.json";
+const MAX_SOURCE = 100000; // ký tự
+const MAX_SCRIPTS = 50;    // mỗi phiên bản
+let scripts = { v5: [], v6: [] };
+let storeMessageId = null;
+let storeLoading = null;
+let saveQueue = Promise.resolve();
+
+function loadScripts() {
+  if (!storeLoading) {
+    storeLoading = (async () => {
+      const channel = await getDmChannel();
+      if (!channel) throw new Error("Khong mo duoc DM Discord");
+      const r = await discordApi("GET", "/channels/" + channel + "/messages/pins?limit=50");
+      if (!r.ok) throw new Error("Discord pins " + r.status);
+      for (const { message } of (await r.json()).items) {
+        const file = (message.attachments || []).find(a => a.filename === STORE_NAME);
+        if (!file) continue;
+        const f = await fetch(file.url);
+        if (!f.ok) throw new Error("Discord file " + f.status);
+        const data = await f.json();
+        scripts = { v5: data.v5 || [], v6: data.v6 || [] };
+        storeMessageId = message.id;
+        break;
+      }
+    })().catch(e => { storeLoading = null; throw e; }); // lỗi thì lần sau thử lại, không ghi đè dữ liệu cũ
+  }
+  return storeLoading;
+}
+
+async function writeStore(data) {
+  const channel = await getDmChannel();
+  const upload = (method, path) => {
+    const form = new FormData();
+    form.append("payload_json", JSON.stringify({
+      content: "Kho custom script - đừng xóa hoặc bỏ ghim tin nhắn này",
+      attachments: [{ id: 0, filename: STORE_NAME }],
+    }));
+    form.append("files[0]", new Blob([JSON.stringify(data)], { type: "application/json" }), STORE_NAME);
+    return fetch("https://discord.com/api/v10" + path,
+      { method, headers: { Authorization: "Bot " + DISCORD_TOKEN }, body: form });
+  };
+  const base = "/channels/" + channel + "/messages";
+  if (storeMessageId) {
+    const r = await upload("PATCH", base + "/" + storeMessageId);
+    if (r.ok) return;
+    if (r.status !== 404) throw new Error("Discord save " + r.status);
+    storeMessageId = null;
+  }
+  const r = await upload("POST", base);
+  if (!r.ok) throw new Error("Discord save " + r.status);
+  const id = (await r.json()).id;
+  const pin = await discordApi("PUT", base + "/pins/" + id);
+  if (!pin.ok) throw new Error("Discord pin " + pin.status);
+  storeMessageId = id;
+}
+
+// sửa lần lượt từng yêu cầu; chỉ cập nhật bộ nhớ khi đã lưu thành công
+function changeScripts(change) {
+  const job = saveQueue.then(async () => {
+    await loadScripts();
+    const next = structuredClone(scripts);
+    change(next);
+    await writeStore(next);
+    scripts = next;
+  });
+  saveQueue = job.catch(() => {});
+  return job;
+}
+
+function handleScripts(req, res, send) {
+  let body = "";
+  req.setEncoding("utf8");
+  req.on("data", c => { body += c; if (body.length > 700000) req.destroy(); });
+  req.on("end", async () => {
+    let d;
+    try { d = JSON.parse(body) || {}; } catch { return send(400, "JSON error"); }
+    if (d.key !== KEY) return send(403, "Invalid key! ");
+    try {
+      if (d.action === "list") {
+        await loadScripts();
+        return send(200, JSON.stringify(scripts), "application/json");
+      }
+      if (!Object.hasOwn(ENTITIES, d.ver)) return send(400, "Phien ban khong hop le");
+      if (d.action === "delete") {
+        await changeScripts(s => { s[d.ver] = s[d.ver].filter(x => x.id !== d.id); });
+        return send(200, "Deleted");
+      }
+      if (d.action !== "save") return send(400, "Unknown action");
+      const name = String(d.name || "").trim().slice(0, 40);
+      const source = String(d.source || "");
+      if (!name || !source.trim()) return send(400, "Thieu ten hoac script");
+      if (source.length > MAX_SOURCE) return send(400, "Script qua dai");
+      let problem = "";
+      await changeScripts(s => {
+        const list = s[d.ver];
+        const old = list.find(x => x.id === d.id);
+        if (old) Object.assign(old, { name, source });
+        else if (d.id) problem = "Script khong con ton tai";
+        else if (list.length >= MAX_SCRIPTS) problem = "Danh sach da day";
+        else list.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), name, source });
+      });
+      return problem ? send(409, problem) : send(200, "Saved");
+    } catch (e) {
+      console.error("Script store error", e);
+      return send(503, "Khong luu/doc duoc tu Discord: " + e.message);
+    }
+  });
+}
+
 const PAGE = `<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hardcore Sync</title>
@@ -305,6 +417,14 @@ const PAGE = `<!doctype html><meta charset="utf-8">
 <h3>Hardcore Sync</h3>
 <input id="key" type="password" placeholder="Admin key" style="width:100%;padding:8px">
 <div id="sections"></div>
+<dialog id="dlg" style="width:90%;max-width:400px">
+<h4 id="dtitle"></h4>
+<input id="sname" maxlength="40" placeholder="Tên script" style="width:100%;padding:8px;box-sizing:border-box">
+<textarea id="ssource" rows="12" placeholder="Dán script vào đây" spellcheck="false" style="width:100%;margin:6px 0;box-sizing:border-box;font-family:monospace"></textarea>
+<p id="derr" style="color:#c33"></p>
+<button id="dclose" style="padding:10px 16px">Close</button>
+<button id="dadd" style="padding:10px 16px">Add</button>
+</dialog>
 <h4>Client is playing</h4><div id="list"></div>
 <h4 id="who">Click a client to check their map</h4>
 <div style="display:flex;gap:6px;margin-bottom:6px">
@@ -375,6 +495,52 @@ map.onpointermove = e => {
   drag = { x: e.clientX, y: e.clientY };
 };
 map.onpointerup = map.onpointercancel = () => { drag = null; };
+const lists = {}, runners = {};
+let editing = null;
+async function api(data) {
+  return fetch("/scripts", { method: "POST", body: JSON.stringify(Object.assign({ key: key.value }, data)) });
+}
+function openDialog(ver, s) {
+  editing = { ver, id: s ? s.id : "" };
+  dtitle.textContent = (s ? "Edit script " : "Add script ") + ver.toUpperCase();
+  dadd.textContent = s ? "Update" : "Add";
+  sname.value = s ? s.name : "";
+  ssource.value = s ? s.source : "";
+  derr.textContent = "";
+  dlg.showModal();
+}
+async function loadList() {
+  if (!key.value) return;
+  const r = await api({ action: "list" });
+  const data = r.ok ? await r.json() : null;
+  const error = r.ok ? "" : await r.text();
+  for (const ver in lists) {
+    const box = lists[ver];
+    box.textContent = error;
+    for (const s of data ? data[ver] : []) {
+      const row = el("div", {}, box);
+      row.style.cssText = "display:flex;gap:4px;align-items:center;margin:4px 0";
+      el("span", { textContent: s.name }, row).style.cssText = "flex:1;word-break:break-all";
+      el("button", { textContent: "Run", onclick: () => runners[ver](s) }, row);
+      el("button", { textContent: "Edit", onclick: () => openDialog(ver, s) }, row);
+      el("button", { textContent: "Delete", onclick: async () => {
+        if (!confirm("Xóa script " + s.name + "?")) return;
+        const res = await api({ action: "delete", ver, id: s.id });
+        if (!res.ok) alert(await res.text());
+        loadList();
+      } }, row);
+    }
+  }
+}
+dclose.onclick = () => dlg.close();
+dadd.onclick = async () => {
+  dadd.disabled = true;
+  try {
+    const r = await api({ action: "save", ver: editing.ver, id: editing.id, name: sname.value, source: ssource.value });
+    if (r.ok) { dlg.close(); loadList(); } else derr.textContent = await r.text();
+  } catch { derr.textContent = "Không kết nối được server"; }
+  dadd.disabled = false;
+};
 for (const [ver, names] of Object.entries(${JSON.stringify(ENTITIES)})) {
   const box = el("fieldset", {}, sections);
   el("legend", { textContent: "Spawner " + ver.toUpperCase() }, box);
@@ -406,6 +572,14 @@ for (const [ver, names] of Object.entries(${JSON.stringify(ENTITIES)})) {
   autoBtn.textContent = "Automatic schedule: ON";
   el("hr", {}, box);
   names.forEach(n => button(n, n));
+  el("hr", {}, box);
+  el("button", { textContent: "Add Scripts", onclick: () => openDialog(ver) }, box).style.cssText = "padding:12px;margin:4px";
+  lists[ver] = el("div", {}, box);
+  runners[ver] = async s => {
+    const r = await fetch("/call", { method: "POST", body: JSON.stringify(
+      { key: key.value, ver, name: "custom", id: s.id, room: room.value.trim() }) });
+    out.textContent = s.name + ": " + await r.text();
+  };
   box.append(out);
 }
 async function refresh() {
@@ -451,6 +625,8 @@ function frame() {
 }
 try { key.value = localStorage.getItem("hckey") || ""; } catch {}
 key.oninput = () => { try { localStorage.setItem("hckey", key.value); } catch {} };
+key.onchange = loadList;
+loadList();
 {
   const p = new URLSearchParams(location.search);
   const u = p.get("user"), rm = p.get("room"), v = p.get("ver");
@@ -532,6 +708,8 @@ http.createServer((req, res) => {
     return send(200, JSON.stringify(list), "application/json");
   }
 
+  if (req.method === "POST" && url.pathname === "/scripts") return handleScripts(req, res, send);
+
   if (req.method === "POST" && url.pathname === "/shock-result") {
     let body = "";
     req.on("data", c => { body += c; if (body.length > 1000) req.destroy(); });
@@ -575,7 +753,10 @@ http.createServer((req, res) => {
 
       if (!Object.hasOwn(ENTITIES, d.ver)) return send(400, "Phien ban khong hop le");
       const isCaption = d.name === "caption";
-      if (!isCaption && !ENTITIES[d.ver].includes(d.name)) return send(400, "Entity isn't valid");
+      const isCustom = d.name === "custom";
+      const custom = isCustom ? scripts[d.ver].find(x => x.id === d.id) : null;
+      if (isCustom && !custom) return send(404, "Script khong ton tai, hay tai lai trang");
+      if (!isCaption && !isCustom && !ENTITIES[d.ver].includes(d.name)) return send(400, "Entity isn't valid");
       const text = isCaption ? String(d.text || "").trim().slice(0, 150) : "";
       if (isCaption && !text) return send(400, "There is nothing added. ");
       const room = String(d.room || "");
@@ -587,10 +768,10 @@ http.createServer((req, res) => {
             : "Denied: There's no client with this JobId");
         }
       }
-      const wait = isCaption ? 3 : 5;
       lastId = Math.max(Date.now(), lastId + 1);
-      events.push({ id: lastId, ver: d.ver, name: d.name, room, text, manual: true, at: Date.now() / 1000 + wait });
-      send(200, "OK, after " + wait + " seconds");
+      events.push({ id: lastId, ver: d.ver, name: d.name, room, text, manual: true, at: Date.now() / 1000,
+        ...(custom && { title: custom.name, code: custom.source }) });
+      send(200, "OK");
     });
     return;
   }
