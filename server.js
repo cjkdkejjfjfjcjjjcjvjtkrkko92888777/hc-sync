@@ -165,7 +165,7 @@ setInterval(async () => {
 
 
 const COMMON = ["deergod", "rebound", "ripper", "shocker", "silence", "frostbite",
-  "monster2", "a60", "a90", "dread", "cease", "trollface"];
+  "monster2", "a60", "a90", "dread", "cease", "trollface", "rupture", "torment"];
 const ENTITIES = { v5: COMMON, v6: [...COMMON, "b60", "a150"] };
 
 // ===== LỊCH SPAWN TỰ ĐỘNG (server quyết định, mọi client cùng server nhận cùng lúc) =====
