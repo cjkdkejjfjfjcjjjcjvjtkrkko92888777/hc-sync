@@ -88,6 +88,25 @@ async function loadModule(name) {
 const loadModules = () => Promise.all(Object.keys(MODULE_LIST).map(loadModule));
 const modulesReady = loadModules();
 
+// ===== CHỜ THAY VÌ HỎI LẶP (long-polling) =====
+// Request có wait=1 được giữ lại, có dữ liệu thì trả ngay. Không có wait=1 thì như cũ.
+const waiters = new Set();
+function hold(res, ms, ready, reply, beat) {
+  if (ready()) return reply();
+  const w = { beat };
+  const drop = () => { clearTimeout(timer); waiters.delete(w); };
+  const finish = () => { drop(); reply(); };
+  w.check = () => { if (ready()) finish(); };
+  const timer = setTimeout(finish, ms);
+  waiters.add(w);
+  res.on("close", drop); // client ngắt kết nối
+}
+function wake() { for (const w of [...waiters]) w.check(); }
+setInterval(() => { // giữ heartbeat cho client đang chờ + bắt thay đổi theo thời gian
+  for (const w of waiters) if (w.beat) w.beat();
+  wake();
+}, 1000);
+
 const seeds = new Map(); // "room|key" -> { seed, at, expires }
 function sharedSeed(room, key) {
   const now = Date.now() / 1000;
@@ -202,10 +221,13 @@ function serveCease(url, send) {
     const type = q("type"), num = Number(q("num")), user = q("user").slice(0, 40);
     if (["slow", "checking", "charging"].includes(type) && Number.isFinite(num) && s.events.length < 100) {
       s.events.push({ n: s.events.length + 1, type, num, user });
+      wake();
     }
     return json([]);
   }
-  return json(s.events.filter(e => e.n > (Number(q("after")) || 0)));
+  const fresh = () => s.events.filter(e => e.n > (Number(q("after")) || 0));
+  if (q("wait") !== "1") return json(fresh());
+  hold(send.res, 20000, () => fresh().length > 0, () => json(fresh()));
 }
 
 
@@ -486,6 +508,7 @@ function ensureRoom(ver, room) {
 function fireEvent(ver, room, name) {
   lastId = Math.max(Date.now(), lastId + 1);
   events.push({ id: lastId, ver, name, room, text: "", manual: false, at: Date.now() / 1000 + AUTO_LEAD });
+  wake();
 }
 
 // Gọi mỗi khi nhận được số cửa hiện tại của 1 client, chỉ còn dùng để bật cờ
@@ -810,27 +833,48 @@ async function refresh() {
   if (!key.value) return;
   const r = await fetch("/clients", { method: "POST", body: JSON.stringify({ key: key.value }) });
   if (!r.ok) { list.textContent = await r.text(); return; }
-  const data = await r.json();
+  render(await r.json());
+}
+function render(data) {
   list.textContent = data.length ? "" : "No one is playing. ";
   for (const c of data) {
     const d = el("div", { textContent: "[" + c.ver.toUpperCase() + "] " + c.user + " | Door " + c.door +
       " | HP " + c.hp + " | " + c.ago + "s trước | " + c.room }, list);
     d.style.cssText = "border:1px solid #999;padding:8px;margin:6px 0;word-break:break-all";
-    d.onclick = () => { rooms[c.ver].value = c.room; selected = c.room + c.user; setFollow(true); refresh(); };
+    d.onclick = () => { rooms[c.ver].value = c.room; selected = c.room + c.user; setFollow(true); if (watchCtrl) watchCtrl.abort(); refresh(); };
   }
 }
-setInterval(refresh, 1500);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function pollClients() {
+  let sig = "";
+  for (;;) {
+    try {
+      if (!key.value) { await sleep(500); continue; }
+      const r = await fetch("/clients", { method: "POST", body: JSON.stringify({ key: key.value, wait: true, sig }) });
+      if (!r.ok) { list.textContent = await r.text(); await sleep(2000); continue; }
+      const data = await r.json();
+      sig = data.sig;
+      render(data.list);
+    } catch { await sleep(2000); }
+  }
+}
 
-let goal = null, shown = null;
+let goal = null, shown = null, watchCtrl = null;
 async function watch() {
-  try {
-    if (selected && key.value) {
+  let last = "", since = 0;
+  for (;;) {
+    try {
+      if (!selected || !key.value) { await sleep(200); continue; }
       const id = selected;
-      const r = await fetch("/map", { method: "POST", body: JSON.stringify({ key: key.value, id }) });
-      if (r.ok) { const m = await r.json(); if (id === selected) goal = m; }
-    }
-  } catch {}
-    setTimeout(watch, 100);
+      if (id !== last) { last = id; since = 0; goal = null; }
+      watchCtrl = new AbortController();
+      const r = await fetch("/map", { method: "POST", signal: watchCtrl.signal,
+        body: JSON.stringify({ key: key.value, id, wait: true, since }) });
+      if (!r.ok) { await sleep(2000); continue; }
+      const m = await r.json();
+      if (id === selected) { since = m.at; goal = m.map; }
+    } catch (e) { if (e.name !== "AbortError") await sleep(1000); }
+  }
 }
 function frame() {
   if (goal && goal.p) {
@@ -862,6 +906,7 @@ loadList();
     refresh();
   }
 }
+pollClients();
 watch();
 frame();
 </script>`;
@@ -878,6 +923,7 @@ http.createServer((req, res) => {
     res.writeHead(code, { "Content-Type": type + "; charset=utf-8", "Cache-Control": "no-store" });
     res.end(body);
   };
+  send.res = res;
     events = events.filter(e => e.at > Date.now() / 1000 - 60);
   if (serveModules(req, url, send)) return;
 
@@ -886,8 +932,11 @@ http.createServer((req, res) => {
   if (req.method === "GET" && url.pathname === "/pos") {
     const id = q("room").slice(0, 64) + q("user").slice(0, 40);
     const c = clients.get(id);
-    if (c) { try { c.map = JSON.parse(q("map").slice(0, 12000)); c.seen = Date.now(); } catch {} }
-    return send(200, Date.now() - (watched.get(id) || 0) < 3000 ? "1" : "0");
+    if (c) { try { c.map = JSON.parse(q("map").slice(0, 12000)); c.mapAt = c.seen = Date.now(); wake(); } catch {} }
+    const isWatched = () => Date.now() - (watched.get(id) || 0) < 3000;
+    const reply = () => send(200, isWatched() ? "1" : "0");
+    if (q("wait") !== "1" || !c) return reply();
+    return hold(res, 5000, isWatched, reply, () => { const x = clients.get(id); if (x) x.seen = Date.now(); });
   }
 
   // Danh sách username đang được xác nhận là "mode player" (v5 hoặc v6) trong
@@ -898,16 +947,23 @@ http.createServer((req, res) => {
   // kiểu nào. Công khai, không cần admin key.
   if (req.method === "GET" && url.pathname === "/shock-result") {
     const room = q("room").slice(0, 64), user = q("user").slice(0, 40);
-    const r = shockResults.get(room + "|" + user);
-    if (r && Date.now() - r.at < SHOCK_TTL) return send(200, JSON.stringify(r), "application/json");
-    return send(200, "null", "application/json");
+    const since = Number(q("since")) || 0;
+    const current = () => {
+      const r = shockResults.get(room + "|" + user);
+      return r && r.at > since && Date.now() - r.at < SHOCK_TTL ? r : null;
+    };
+    const reply = () => send(200, JSON.stringify(current()), "application/json");
+    if (q("wait") !== "1") return reply();
+    return hold(res, 15000, () => current() !== null, reply);
   }
 
   if (req.method === "GET" && url.pathname === "/roster") {
     const room = q("room").slice(0, 64);
     if (!room) return send(200, "[]", "application/json");
-    const users = activeClients().filter(c => c.room === room).map(c => c.user);
-    return send(200, JSON.stringify([...new Set(users)]), "application/json");
+    const users = () => [...new Set(activeClients().filter(c => c.room === room).map(c => c.user))].sort();
+    const reply = () => send(200, JSON.stringify(users()), "application/json");
+    if (q("wait") !== "1") return reply();
+    return hold(res, 20000, () => users().join(",") !== q("have"), reply);
   }
 
   if (req.method === "GET" && url.pathname === "/events") {
@@ -924,13 +980,19 @@ http.createServer((req, res) => {
         if (user && room && (clients.size < 200 || clients.has(room + user))) {
             const isNew = !sessions.has(room + "|" + user);
       const map = clients.get(room + user)?.map || null;
-      clients.set(room + user, { map, user, room, ver, door: q("door").slice(0, 5),
+      const mapAt = clients.get(room + user)?.mapAt || 0;
+      clients.set(room + user, { map, mapAt, user, room, ver, door: q("door").slice(0, 5),
         hp: q("hp").slice(0, 5) || "?", seen: Date.now() });
               if (isNew) notifyDiscord(ver, room, user);
+      wake();
     }
     const after = Number(q("after")) || 0;
-    const list = events.filter(e => e.id > after && e.ver === ver && (!e.room || e.room === room));
-    return send(200, JSON.stringify(list), "application/json");
+    const list = () => events.filter(e => e.id > after && e.ver === ver && (!e.room || e.room === room));
+    const reply = () => send(200, JSON.stringify(list()), "application/json");
+    if (q("wait") !== "1") return reply();
+    // giữ tối đa 5s để cửa / HP vẫn được gửi lên đều đặn
+    return hold(res, 5000, () => list().length > 0, reply,
+      () => { const c = clients.get(room + user); if (c) c.seen = Date.now(); });
   }
 
   if (req.method === "POST" && url.pathname === "/scripts") return handleScripts(req, res, send);
@@ -946,6 +1008,7 @@ http.createServer((req, res) => {
       if (!room || !user) return send(400, "Not enough room/user");
       const result = d.result === "charge" ? "charge" : "escape";
       shockResults.set(room + "|" + user, { result, at: Date.now() });
+      wake();
       send(200, "ok");
     });
     return;
@@ -968,12 +1031,22 @@ http.createServer((req, res) => {
       if (url.pathname === "/map") {
         const id = String(d.id);
         const c = clients.get(id);
-        if (c) watched.set(id, Date.now());
-        return send(200, JSON.stringify((c && c.map) || null), "application/json");
+        const touch = () => { if (clients.has(id)) watched.set(id, Date.now()); };
+        touch();
+        wake(); // đánh thức client đang chờ có người xem
+        const current = () => clients.get(id);
+        if (!d.wait) return send(200, JSON.stringify(current()?.map || null), "application/json");
+        const since = Number(d.since) || 0;
+        return hold(res, 2000, () => (current()?.mapAt || 0) > since,
+          () => send(200, JSON.stringify({ at: current()?.mapAt || 0, map: current()?.map || null }), "application/json"),
+          touch);
       }
       if (url.pathname === "/clients") {
-        const list = activeClients().map(c => ({ ...c, ago: Math.round((Date.now() - c.seen) / 1000) }));
-        return send(200, JSON.stringify(list), "application/json");
+        const list = () => activeClients().map(({ map, mapAt, ...c }) => ({ ...c, ago: Math.round((Date.now() - c.seen) / 1000) }));
+        const sig = () => JSON.stringify(activeClients().map(c => [c.ver, c.room, c.user, c.door, c.hp]));
+        if (!d.wait) return send(200, JSON.stringify(list()), "application/json");
+        return hold(res, 5000, () => sig() !== d.sig,
+          () => send(200, JSON.stringify({ sig: sig(), list: list() }), "application/json"));
       }
 
       if (!Object.hasOwn(ENTITIES, d.ver)) return send(400, "Phien ban khong hop le");
@@ -996,15 +1069,18 @@ http.createServer((req, res) => {
       lastId = Math.max(Date.now(), lastId + 1);
       events.push({ id: lastId, ver: d.ver, name: d.name, room, text, manual: true, at: Date.now() / 1000,
         ...(custom && { title: custom.name, code: custom.source }) });
+      wake();
       send(200, "OK");
     });
     return;
   }
     if (req.method === "GET" && url.pathname === "/chat/poll") {
     const since = Number(q("since")) || 0;
-    const list = chatRooms.get(q("jobId").slice(0, 64)) || [];
-    const messages = since ? list.filter(m => m.id > since) : [];
-    return send(200, JSON.stringify({ last: chatId, messages }), "application/json");
+    const room = q("jobId").slice(0, 64);
+    const fresh = () => since ? (chatRooms.get(room) || []).filter(m => m.id > since) : [];
+    const reply = () => send(200, JSON.stringify({ last: chatId, messages: fresh() }), "application/json");
+    if (q("wait") !== "1" || !since) return reply();
+    return hold(res, 20000, () => fresh().length > 0, reply);
   }
 
   if (req.method === "POST" && url.pathname === "/chat/send") {
@@ -1026,6 +1102,7 @@ http.createServer((req, res) => {
       const list = chatRooms.get(room) || [];
       list.push({ id: ++chatId, username, text, time: Date.now() });
       chatRooms.set(room, list.slice(-50));
+      wake();
       send(200, "ok");
     });
     return;
