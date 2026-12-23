@@ -25,6 +25,79 @@ client.once(Events.ClientReady, c => {
 
 client.login(DISCORD_TOKEN).catch(console.error);
 
+// ===== KHO MODULE (dán khối này lên ĐẦU server.js) =====
+const fs = require("fs");
+const path = require("path");
+const MODULE_DIR = path.join(__dirname, "modules");
+const MODULE_LIST = {
+  "Torment": "https://raw.githubusercontent.com/cjkdkejjfjfjcjjjcjvjtkrkko92888777/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Torment.lua",
+  "Rupture": "https://raw.githubusercontent.com/cjkdkejjfjfjcjjjcjvjtkrkko92888777/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Rupture.lua",
+  "Shocker": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Shocker",
+  "DeerGod": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/DeerGod",
+  "Ripper": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Ripper",
+  "SilencePick": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilencePick",
+  "Rebound": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Rebound",
+  "Cease": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Cease",
+  "Frostbite": "https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Frostbite",
+  "ModifierSystem": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/ModifierSystem.lua",
+  "RipperHidingSubroom": "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/RipperHidingSubroom",
+  "Hidable-Table": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Table",
+  "Hidable-Window": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Hidable-Window",
+  "MovingPrompt": "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/MovingPrompt",
+  "Light-Model-Changer": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Light-Model-Changer",
+  "SprintBar": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/SprintBar",
+  "Interacting-System": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Interacting-System",
+  "RushAmbush": "https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/RushAmbush",
+  "Eyes": "https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Eyes",
+  "Limbo": "https://raw.githubusercontent.com/cakmay227-svg/REBLAHARDCOREDI/refs/heads/main/Limbo",
+  "silentrushlikea60hcfansaid": "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/silentrushlikea60hcfansaid",
+  "Surge": "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Surge.lua",
+  "Singularity-2": "https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Singularity-2",
+  "PrimeRipper": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/PrimeRipper",
+  "multimonstet": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/multimonstet"
+};
+const moduleCache = {};
+
+async function loadModule(name) {
+  if (moduleCache[name]) return;
+  const file = path.join(MODULE_DIR, name + ".lua");
+  try {
+    if (fs.existsSync(file)) {
+      moduleCache[name] = fs.readFileSync(file, "utf8");
+      return;
+    }
+    const res = await fetch(MODULE_LIST[name], { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    moduleCache[name] = await res.text();
+    fs.mkdirSync(MODULE_DIR, { recursive: true });
+    fs.writeFileSync(file, moduleCache[name]);
+  } catch (e) {
+    console.error("[modules]", name, e.message);
+  }
+}
+const loadModules = () => Promise.all(Object.keys(MODULE_LIST).map(loadModule));
+const modulesReady = loadModules();
+
+// GET /m/bundle và /m/get/<tên>. Trả về true nếu đã xử lý request.
+function serveModules(req, url, send) {
+  if (req.method !== "GET" || !url.pathname.startsWith("/m/")) return false;
+  modulesReady.then(loadModules).then(() => { // thử lại module còn thiếu
+    if (url.pathname === "/m/bundle") return send(200, JSON.stringify(moduleCache), "application/json");
+    const name = url.pathname.slice("/m/get/".length);
+    if (url.pathname.startsWith("/m/get/") && Object.hasOwn(moduleCache, name)) return send(200, moduleCache[name]);
+    send(404, "Not found");
+  });
+  return true;
+}
+
+// node server.js --modules : chỉ tải module về thư mục modules/ rồi thoát
+if (process.argv.includes("--modules")) {
+  modulesReady.then(() => console.log(Object.keys(moduleCache).length + "/" + Object.keys(MODULE_LIST).length + " module"));
+  return;
+}
+// ===== HẾT KHO MODULE =====
+
+
 async function getAvatar(username) {
   const hit = avatarCache.get(username);
   if (hit && Date.now() - hit.at < 3600000) return hit.url;
