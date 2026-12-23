@@ -126,6 +126,58 @@ function serveHide(url, send) {
   send(404, "Not found");
 }
 
+// ===== TRẠNG THÁI CỬA DÙNG CHUNG =====
+const doorRooms = new Map(); // JobId -> { seq, used, spots: Map }
+const DOOR_EPOCH = Date.now(); // đổi khi server khởi động lại
+const DOOR_WAIT = 20000; // giữ request poll tối đa 20s
+function serveDoor(url, send) {
+  const now = Date.now();
+  for (const [k, r] of doorRooms) if (now - r.used > 1800000) doorRooms.delete(k);
+
+  const q = k => (url.searchParams.get(k) || "").slice(0, 100);
+  const room = q("room"), token = q("token");
+  const json = data => send(200, JSON.stringify(data), "application/json");
+  if (!room || !token) return send(400, "Thieu du lieu");
+  let r = doorRooms.get(room);
+  if (!r) {
+    if (doorRooms.size >= 500) return send(503, "Day");
+    doorRooms.set(room, r = { seq: 0, used: now, spots: new Map(), waiters: new Set() });
+  }
+  r.used = now;
+
+  if (url.pathname === "/m/door/set") {
+    const spot = q("spot"), state = q("state");
+    if (spot && ["open", "close", "inside"].includes(state) && (r.spots.has(spot) || r.spots.size < 2000)) {
+      r.spots.set(spot, { spot, state, arg: Number(q("arg")) || 0, seq: ++r.seq, token });
+      for (const wake of [...r.waiters]) wake(); // đẩy ngay cho client đang chờ
+    }
+    return json({ ok: true });
+  }
+  if (url.pathname === "/m/door/poll") {
+    const after = Number(q("after")) || 0;
+    const pending = () => [...r.spots.values()]
+      .filter(e => e.seq > after && e.token !== token)
+      .sort((a, b) => a.seq - b.seq)
+      .map(({ spot, state, arg }) => ({ spot, state, arg }));
+    const reply = () => json({ epoch: DOOR_EPOCH, seq: r.seq, items: pending() });
+    // có dữ liệu sẵn, hoặc server vừa khởi động lại => trả luôn
+    if (after > r.seq || pending().length) return reply();
+
+    let timer;
+    const wake = force => {
+      if (!force && !pending().length) return; // thay đổi của chính mình
+      clearTimeout(timer);
+      r.waiters.delete(wake);
+      r.used = Date.now();
+      reply();
+    };
+    timer = setTimeout(wake, DOOR_WAIT, true);
+    r.waiters.add(wake);
+    return;
+  }
+  send(404, "Not found");
+}
+
 // Dán NGAY TRÊN dòng "function serveModules"
 const ceaseRooms = new Map(); // JobId -> lượt Cease hiện tại
 function serveCease(url, send) {
@@ -169,6 +221,10 @@ function serveModules(req, url, send) {
   }
   if (url.pathname.startsWith("/m/hide/")) {
     serveHide(url, send);
+    return true;
+  }
+  if (url.pathname.startsWith("/m/door/")) {
+    serveDoor(url, send);
     return true;
   }
   if (url.pathname === "/m/seed") {
