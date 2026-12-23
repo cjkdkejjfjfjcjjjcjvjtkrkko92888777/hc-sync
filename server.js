@@ -197,6 +197,25 @@ function serveDoor(url, send) {
   send(404, "Not found");
 }
 
+// ===== SEED DÙNG CHUNG, THẢ CÙNG LÚC =====
+const syncs = new Map(); // "JobId|key" -> { seed, releaseAt, expires }
+const SYNC_LEAD = 1500; // chờ các client khác kịp gửi request
+function serveSync(url, send) {
+  const now = Date.now();
+  for (const [k, v] of syncs) if (v.expires < now) syncs.delete(k);
+  const q = k => (url.searchParams.get(k) || "").slice(0, 100);
+  const id = q("room") + "|" + q("key");
+  const peek = q("peek") === "1"; // chỉ chờ seed người khác tạo, không tự tạo
+  if (!peek && !syncs.has(id) && syncs.size < 5000) {
+    syncs.set(id, { seed: Math.floor(Math.random() * 2147483000) + 1, releaseAt: now + SYNC_LEAD, expires: now + 30000, by: Number(q("by")) || 0 });
+    setTimeout(wake, SYNC_LEAD + 5);
+  }
+  const ready = () => syncs.has(id) && Date.now() >= syncs.get(id).releaseAt;
+  const ms = peek ? 5000 : Math.max((syncs.get(id)?.releaseAt || now) - now, 0);
+  hold(send.res, ms, ready,
+    () => send(200, JSON.stringify({ seed: syncs.get(id)?.seed, by: syncs.get(id)?.by }), "application/json"));
+}
+
 // Dán NGAY TRÊN dòng "function serveModules"
 const ceaseRooms = new Map(); // JobId -> lượt Cease hiện tại
 function serveCease(url, send) {
@@ -247,6 +266,10 @@ function serveModules(req, url, send) {
   }
   if (url.pathname.startsWith("/m/door/")) {
     serveDoor(url, send);
+    return true;
+  }
+  if (url.pathname === "/m/sync") {
+    serveSync(url, send);
     return true;
   }
   if (url.pathname === "/m/seed") {
