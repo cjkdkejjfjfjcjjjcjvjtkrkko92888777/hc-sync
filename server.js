@@ -99,6 +99,33 @@ function sharedSeed(room, key) {
   return seeds.get(id);
 }
 
+// ===== CHỖ TRỐN DÙNG CHUNG =====
+const hideSpots = new Map(); // "JobId|spot" -> { token, seen }
+const HIDE_TTL = 8000; // client mất kết nối quá 8s thì tự nhả chỗ
+function serveHide(url, send) {
+  const now = Date.now();
+  for (const [k, v] of hideSpots) if (now - v.seen > HIDE_TTL) hideSpots.delete(k);
+
+  const q = k => (url.searchParams.get(k) || "").slice(0, 100);
+  const room = q("room"), spot = q("spot"), token = q("token");
+  const json = data => send(200, JSON.stringify(data), "application/json");
+  if (!room || !spot || !token) return send(400, "Thieu du lieu");
+  const id = room + "|" + spot;
+  const cur = hideSpots.get(id);
+
+  if (url.pathname === "/m/hide/claim") { // vừa xin chỗ, vừa làm heartbeat
+    if (cur && cur.token !== token) return json({ ok: false });
+    if (!cur && hideSpots.size >= 5000) return json({ ok: false });
+    hideSpots.set(id, { token, seen: now });
+    return json({ ok: true });
+  }
+  if (url.pathname === "/m/hide/release") {
+    if (cur && cur.token === token) hideSpots.delete(id);
+    return json({ ok: true });
+  }
+  send(404, "Not found");
+}
+
 // Dán NGAY TRÊN dòng "function serveModules"
 const ceaseRooms = new Map(); // JobId -> lượt Cease hiện tại
 function serveCease(url, send) {
@@ -138,6 +165,10 @@ function serveModules(req, url, send) {
   // Trong serveModules, dán NGAY SAU dòng: if (req.method !== "GET" ...) return false;
   if (url.pathname.startsWith("/m/cease/")) {
     serveCease(url, send);
+    return true;
+  }
+  if (url.pathname.startsWith("/m/hide/")) {
+    serveHide(url, send);
     return true;
   }
   if (url.pathname === "/m/seed") {
