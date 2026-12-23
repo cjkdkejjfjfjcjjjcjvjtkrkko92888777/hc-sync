@@ -54,7 +54,17 @@ const MODULE_LIST = {
   "Surge": "https://raw.githubusercontent.com/KJXJSJJCHHCHFHDHHJCJJDKSKDKOPAPPJD/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Surge.lua",
   "Singularity-2": "https://raw.githubusercontent.com/vokfhehnbfhixiusushiicshshjjjssGSHHDXGX/REBLAHARDCOREDI/refs/heads/main/Singularity-2",
   "PrimeRipper": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/PrimeRipper",
-  "multimonstet": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/multimonstet"
+  "multimonstet": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/multimonstet", 
+  "3ARCHITECTS": "https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/3ARCHITECTS",
+  "CeaseMimic": "https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/CeaseMimic",
+  "RipperMimic": "https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/RipperMimic",
+  "ReboundMimic": "https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/ReboundMimic",
+  "HaltMimic": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/Haltmimic",
+  "SilenceMimic": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/SilenceMimic",
+  "DeerMimic": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/deergodmimic",
+  "reboundbla1": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/reboundmimic1",
+  "a60spanwritsslf": "https://raw.githubusercontent.com/PAKKALCKKWKKJXIODKRBFHHAUJCJJJSNDJ/HAXRHCHHCHCHJSJSLKKKJDPQOIJXHBS/refs/heads/main/a60spanwritsslf",
+  "Flingingstuff": "https://raw.githubusercontent.com/iccdjkkkkskskhdgdgegvbfbgncjjdudejdjvi/REBLAHARDCOREDI/refs/heads/main/Flingingstuff"
 };
 const moduleCache = {};
 
@@ -78,9 +88,25 @@ async function loadModule(name) {
 const loadModules = () => Promise.all(Object.keys(MODULE_LIST).map(loadModule));
 const modulesReady = loadModules();
 
+const seeds = new Map(); // "room|key" -> { seed, at, expires }
+function sharedSeed(room, key) {
+  const now = Date.now() / 1000;
+  for (const [k, v] of seeds) if (v.expires < now) seeds.delete(k);
+  const id = room.slice(0, 64) + "|" + key.slice(0, 32);
+  if (!seeds.has(id)) {
+    seeds.set(id, { seed: Math.floor(Math.random() * 2147483646) + 1, at: now + 3, expires: now + 60 });
+  }
+  return seeds.get(id);
+}
+
 // GET /m/bundle và /m/get/<tên>. Trả về true nếu đã xử lý request.
 function serveModules(req, url, send) {
   if (req.method !== "GET" || !url.pathname.startsWith("/m/")) return false;
+  if (url.pathname === "/m/seed") {
+    const { seed, at } = sharedSeed(url.searchParams.get("room") || "", url.searchParams.get("key") || "");
+    send(200, JSON.stringify({ seed, at }), "application/json");
+    return true;
+  }
   modulesReady.then(loadModules).then(() => { // thử lại module còn thiếu
     if (url.pathname === "/m/bundle") return send(200, JSON.stringify(moduleCache), "application/json");
     const name = url.pathname.slice("/m/get/".length);
