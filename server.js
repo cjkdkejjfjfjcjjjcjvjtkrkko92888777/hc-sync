@@ -727,7 +727,8 @@ http.createServer((req, res) => {
     res.writeHead(code, { "Content-Type": type + "; charset=utf-8", "Cache-Control": "no-store" });
     res.end(body);
   };
-  events = events.filter(e => e.at > Date.now() / 1000 - 60);
+    events = events.filter(e => e.at > Date.now() / 1000 - 60);
+  if (serveModules(req, url, send)) return;
 
   if (req.method === "GET" && url.pathname === "/") return send(200, PAGE, "text/html");
 
