@@ -99,9 +99,47 @@ function sharedSeed(room, key) {
   return seeds.get(id);
 }
 
+// Dán NGAY TRÊN dòng "function serveModules"
+const ceaseRooms = new Map(); // JobId -> lượt Cease hiện tại
+function serveCease(url, send) {
+  const now = Date.now();
+  for (const [k, v] of ceaseRooms) if (now - v.created > 180000) ceaseRooms.delete(k);
+
+  const q = k => url.searchParams.get(k) || "";
+  const room = q("room").slice(0, 64);
+  const json = data => send(200, JSON.stringify(data), "application/json");
+  let s = ceaseRooms.get(room);
+
+  if (url.pathname === "/m/cease/join") {
+    if (!s || now - s.created > 30000) {
+      s = { id: now, seed: Math.floor(Math.random() * 2147483646) + 1, created: now, events: [] };
+      ceaseRooms.set(room, s);
+    }
+    return json({ id: s.id, seed: s.seed });
+  }
+  if (!s || String(s.id) !== q("id")) return json([]);
+
+  if (url.pathname === "/m/cease/send") {
+    const type = q("type"), num = Number(q("num")), user = q("user").slice(0, 40);
+    if (["slow", "checking", "charging"].includes(type) && Number.isFinite(num) && s.events.length < 100) {
+      s.events.push({ n: s.events.length + 1, type, num, user });
+    }
+    return json([]);
+  }
+  return json(s.events.filter(e => e.n > (Number(q("after")) || 0)));
+}
+
+
+
+
 // GET /m/bundle và /m/get/<tên>. Trả về true nếu đã xử lý request.
 function serveModules(req, url, send) {
   if (req.method !== "GET" || !url.pathname.startsWith("/m/")) return false;
+  // Trong serveModules, dán NGAY SAU dòng: if (req.method !== "GET" ...) return false;
+  if (url.pathname.startsWith("/m/cease/")) {
+    serveCease(url, send);
+    return true;
+  }
   if (url.pathname === "/m/seed") {
     const { seed, at } = sharedSeed(url.searchParams.get("room") || "", url.searchParams.get("key") || "");
     send(200, JSON.stringify({ seed, at }), "application/json");
